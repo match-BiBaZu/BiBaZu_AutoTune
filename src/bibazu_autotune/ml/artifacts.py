@@ -15,15 +15,18 @@ from .features import FEATURE_VERSION, FEATURES
 
 GP_MODEL_KIND = "gp_physics_classifier"
 RANDOM_FOREST_MODEL_KIND = "random_forest_classifier"
+MLP_MODEL_KIND = "mlp_classifier"
 PHYSICS_INFORMED_FEATURES = "physics_informed_features"
 PHYSICS_INFORMED_FEATURES_LABEL = "Physics-Informed Features"
 FLIP_MODEL_LABELS = {
     GP_MODEL_KIND: "Gaußprozess",
     RANDOM_FOREST_MODEL_KIND: "Random Forest",
+    MLP_MODEL_KIND: "Neuronales Netzwerk (MLP)",
 }
 MODEL_APPROACH_BY_KIND = {
     GP_MODEL_KIND: PHYSICS_INFORMED_FEATURES,
     RANDOM_FOREST_MODEL_KIND: PHYSICS_INFORMED_FEATURES,
+    MLP_MODEL_KIND: PHYSICS_INFORMED_FEATURES,
 }
 MODEL_APPROACH_LABELS = {PHYSICS_INFORMED_FEATURES: PHYSICS_INFORMED_FEATURES_LABEL}
 FLIP_CLASSES = ("not_flipped", "flipped", "overflipped")
@@ -38,6 +41,7 @@ GP_TRUSTED_TYPES = (
 TRUSTED_TYPES_BY_KIND = {
     GP_MODEL_KIND: GP_TRUSTED_TYPES,
     RANDOM_FOREST_MODEL_KIND: ("sklearn.tree._tree.Tree",),
+    MLP_MODEL_KIND: (),
 }
 
 
@@ -178,19 +182,35 @@ def load_model(directory):
 
 
 def _matches_model_kind(estimator, model_kind):
-    if model_kind == GP_MODEL_KIND:
-        from sklearn.gaussian_process import GaussianProcessClassifier
-        from sklearn.pipeline import Pipeline
-        from sklearn.preprocessing import StandardScaler
+    if model_kind == RANDOM_FOREST_MODEL_KIND:
+        from sklearn.ensemble import RandomForestClassifier
 
         return (
-            type(estimator) is Pipeline
-            and len(estimator.steps) == 2
-            and type(estimator.steps[0][1]) is StandardScaler
-            and type(estimator.steps[1][1]) is GaussianProcessClassifier
-            and estimator.steps[1][1].multi_class == "one_vs_rest"
+            type(estimator) is RandomForestClassifier
+            and getattr(estimator, "n_outputs_", None) == 1
         )
 
-    from sklearn.ensemble import RandomForestClassifier
+    from sklearn.pipeline import Pipeline
+    from sklearn.preprocessing import StandardScaler
 
-    return type(estimator) is RandomForestClassifier and getattr(estimator, "n_outputs_", None) == 1
+    if (
+        type(estimator) is not Pipeline
+        or len(estimator.steps) != 2
+        or type(estimator.steps[0][1]) is not StandardScaler
+    ):
+        return False
+
+    classifier = estimator.steps[1][1]
+    if model_kind == GP_MODEL_KIND:
+        from sklearn.gaussian_process import GaussianProcessClassifier
+
+        return (
+            type(classifier) is GaussianProcessClassifier
+            and classifier.multi_class == "one_vs_rest"
+        )
+    if model_kind == MLP_MODEL_KIND:
+        from sklearn.neural_network import MLPClassifier
+
+        return type(classifier) is MLPClassifier
+
+    return False
