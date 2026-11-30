@@ -43,6 +43,7 @@ Nach dem Training in **BiBaZu AutoTune Training** ein Bauteil und die
 Pose-zu-Pose-Transition in AutoTune wählen. Anschließend **Berechnung durchführen**,
 eine Zeile für Array und Düsen auswählen und **ML-Empfehlung …** öffnen.
 Modell und Druck-/Impulsraster einstellen und **Raster bewerten** wählen.
+Die Modellauswahl kennzeichnet Gaußprozess und Random Forest mit **Physics-Informed Features**.
 Der Vorschlag zeigt das Paar mit der höchsten Wahrscheinlichkeit für
 `flipped`, die verfügbaren Klassenwahrscheinlichkeiten und den analytischen
 Überdruck als Referenz. Die Suche ändert keine Editor- oder SPS-Parameter.

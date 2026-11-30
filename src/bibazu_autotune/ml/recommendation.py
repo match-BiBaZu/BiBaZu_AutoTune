@@ -15,7 +15,15 @@ from PyQt6.QtWidgets import (
 )
 
 from ..recipes import LIMITS
-from .artifacts import FLIP_CLASSES, load_model, model_directory, read_metadata
+from .artifacts import (
+    FLIP_CLASSES,
+    FLIP_MODEL_LABELS,
+    MODEL_APPROACH_LABELS,
+    load_model,
+    model_approach,
+    model_directory,
+    read_metadata,
+)
 from .search import GridRange, grid_axes, score_grid
 
 PROBABILITY_HEADERS = tuple(f"P({label})" for label in FLIP_CLASSES)
@@ -183,7 +191,14 @@ class RecommendationDialog(QDialog):
                         continue
                     try:
                         meta = read_metadata(path)
-                        label = f"{meta.get('name', path.name)} · {meta.get('created_utc', '')}"
+                        name = str(meta.get("name", path.name))
+                        model_label = FLIP_MODEL_LABELS.get(str(meta.get("model_kind")))
+                        approach_label = MODEL_APPROACH_LABELS.get(model_approach(meta))
+                        if model_label and not name.endswith(f" · {model_label}"):
+                            name = f"{name} · {model_label}"
+                        if approach_label:
+                            name = f"{name} · {approach_label}"
+                        label = f"{name} · {meta.get('created_utc', '')}"
                     except (OSError, ValueError):
                         label = f"{path.name} · Metadaten ungültig"
                     self.models.addItem(label, path)

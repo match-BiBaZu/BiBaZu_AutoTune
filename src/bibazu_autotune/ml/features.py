@@ -1,4 +1,4 @@
-"""Versioned inputs that are available before a flip is performed."""
+"""Physics-informed features available before a flip is performed."""
 
 from dataclasses import dataclass
 from math import isfinite

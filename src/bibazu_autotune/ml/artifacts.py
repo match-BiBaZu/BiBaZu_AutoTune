@@ -1,4 +1,4 @@
-"""Portable GP artifacts and their compatibility checks."""
+"""Portable flip classifier artifacts and their compatibility checks."""
 
 import json
 from dataclasses import dataclass
@@ -13,7 +13,19 @@ import numpy as np
 from .. import model_defaults
 from .features import FEATURE_VERSION, FEATURES
 
-MODEL_KIND = "gp_physics_classifier"
+GP_MODEL_KIND = "gp_physics_classifier"
+RANDOM_FOREST_MODEL_KIND = "random_forest_classifier"
+PHYSICS_INFORMED_FEATURES = "physics_informed_features"
+PHYSICS_INFORMED_FEATURES_LABEL = "Physics-Informed Features"
+FLIP_MODEL_LABELS = {
+    GP_MODEL_KIND: "Gaußprozess",
+    RANDOM_FOREST_MODEL_KIND: "Random Forest",
+}
+MODEL_APPROACH_BY_KIND = {
+    GP_MODEL_KIND: PHYSICS_INFORMED_FEATURES,
+    RANDOM_FOREST_MODEL_KIND: PHYSICS_INFORMED_FEATURES,
+}
+MODEL_APPROACH_LABELS = {PHYSICS_INFORMED_FEATURES: PHYSICS_INFORMED_FEATURES_LABEL}
 FLIP_CLASSES = ("not_flipped", "flipped", "overflipped")
 SCHEMA_VERSION = 2
 FEATURE_SCHEMA = [{"name": name, "unit": unit} for name, unit in FEATURES]
@@ -23,6 +35,10 @@ GP_TRUSTED_TYPES = (
     "sklearn.gaussian_process.kernels.Product",
     "sklearn.gaussian_process.kernels.RBF",
 )
+TRUSTED_TYPES_BY_KIND = {
+    GP_MODEL_KIND: GP_TRUSTED_TYPES,
+    RANDOM_FOREST_MODEL_KIND: ("sklearn.tree._tree.Tree",),
+}
 
 
 def model_directory():
@@ -40,9 +56,19 @@ def read_metadata(directory):
     return data
 
 
-def save_model(estimator, metadata, directory=None):
+def model_approach(metadata):
+    expected = MODEL_APPROACH_BY_KIND.get(str(metadata.get("model_kind")))
+    # Older artifacts record the classifier and feature schema without an approach field.
+    if metadata.get("model_approach", expected) != expected:
+        raise ValueError("Modellansatz und Modelltyp passen nicht zusammen.")
+    return expected
+
+
+def save_model(estimator, metadata, directory=None, *, model_kind=GP_MODEL_KIND):
     from skops.io import dump
 
+    if model_kind not in TRUSTED_TYPES_BY_KIND:
+        raise ValueError("Dieses Modell wird von AutoTune nicht unterstützt.")
     trained_classes = set(estimator.classes_)
     classes = tuple(label for label in FLIP_CLASSES if label in trained_classes)
     if trained_classes != set(classes) or "flipped" not in classes or len(classes) < 2:
@@ -51,11 +77,13 @@ def save_model(estimator, metadata, directory=None):
     directory.mkdir(parents=True, exist_ok=True)
     model_id = uuid4().hex
     target = directory / model_id
+    # Three-class GP exports also work with readers of the original format.
+    legacy_format = model_kind == GP_MODEL_KIND and classes == FLIP_CLASSES
     metadata = {
         **metadata,
-        # Three-class exports also work with readers of the original format.
-        "schema_version": 1 if classes == FLIP_CLASSES else SCHEMA_VERSION,
-        "model_kind": MODEL_KIND,
+        "schema_version": 1 if legacy_format else SCHEMA_VERSION,
+        "model_kind": model_kind,
+        "model_approach": MODEL_APPROACH_BY_KIND[model_kind],
         "model_id": model_id,
         "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "feature_version": FEATURE_VERSION,
@@ -93,9 +121,6 @@ class FlipModel:
 
 
 def load_model(directory):
-    from sklearn.gaussian_process import GaussianProcessClassifier
-    from sklearn.pipeline import Pipeline
-    from sklearn.preprocessing import StandardScaler
     from skops.io import get_untrusted_types, loads
 
     directory = Path(directory)
@@ -103,8 +128,12 @@ def load_model(directory):
     schema_version = metadata.get("schema_version")
     if schema_version not in (1, SCHEMA_VERSION):
         raise ValueError("Unbekanntes Modellformat.")
-    if metadata.get("model_kind") != MODEL_KIND:
+    model_kind = metadata.get("model_kind")
+    if not isinstance(model_kind, str) or model_kind not in TRUSTED_TYPES_BY_KIND:
         raise ValueError("Dieses Modell wird von AutoTune nicht unterstützt.")
+    if schema_version == 1 and model_kind != GP_MODEL_KIND:
+        raise ValueError("Unbekanntes Modellformat.")
+    metadata["model_approach"] = model_approach(metadata)
     if (
         metadata.get("feature_version") != FEATURE_VERSION
         or metadata.get("features") != FEATURE_SCHEMA
@@ -136,17 +165,32 @@ def load_model(directory):
 
     data = (directory / "model.skops").read_bytes()
     untrusted = get_untrusted_types(data=data)
-    if set(untrusted).difference(GP_TRUSTED_TYPES):
+    if set(untrusted).difference(TRUSTED_TYPES_BY_KIND[model_kind]):
         raise ValueError("Die Modelldatei enthält nicht unterstützte Typen.")
     estimator = loads(data, trusted=untrusted)
     if (
-        type(estimator) is not Pipeline
-        or len(estimator.steps) != 2
-        or type(estimator.steps[0][1]) is not StandardScaler
-        or type(estimator.steps[1][1]) is not GaussianProcessClassifier
-        or estimator.steps[1][1].multi_class != "one_vs_rest"
+        not _matches_model_kind(estimator, model_kind)
         or set(getattr(estimator, "classes_", ())) != set(classes)
         or getattr(estimator, "n_features_in_", None) != len(FEATURES)
     ):
-        raise ValueError("Die geladene Pipeline passt nicht zum Flipmodell.")
+        raise ValueError("Der geladene Klassifikator passt nicht zum Flipmodell.")
     return FlipModel(estimator, metadata, bounds)
+
+
+def _matches_model_kind(estimator, model_kind):
+    if model_kind == GP_MODEL_KIND:
+        from sklearn.gaussian_process import GaussianProcessClassifier
+        from sklearn.pipeline import Pipeline
+        from sklearn.preprocessing import StandardScaler
+
+        return (
+            type(estimator) is Pipeline
+            and len(estimator.steps) == 2
+            and type(estimator.steps[0][1]) is StandardScaler
+            and type(estimator.steps[1][1]) is GaussianProcessClassifier
+            and estimator.steps[1][1].multi_class == "one_vs_rest"
+        )
+
+    from sklearn.ensemble import RandomForestClassifier
+
+    return type(estimator) is RandomForestClassifier and getattr(estimator, "n_outputs_", None) == 1
