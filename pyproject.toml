@@ -22,7 +22,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<10", "ruff>=0.12,<1"]
-ml = ["scikit-learn>=1.7,<2", "skops>=0.13,<1", "threadpoolctl>=3.1,<4"]
+ml = ["scikit-learn>=1.7,<2", "scipy>=1.8,<2", "skops>=0.13,<1", "threadpoolctl>=3.1,<4"]
 
 [project.scripts]
 bibazu-autotune = "bibazu_autotune.app:main"

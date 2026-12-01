@@ -14,17 +14,20 @@ from .. import model_defaults
 from .features import FEATURE_VERSION, FEATURES
 
 GP_MODEL_KIND = "gp_physics_classifier"
+ORDINAL_GP_MODEL_KIND = "ordinal_gp_physics_classifier"
 RANDOM_FOREST_MODEL_KIND = "random_forest_classifier"
 MLP_MODEL_KIND = "mlp_classifier"
 PHYSICS_INFORMED_FEATURES = "physics_informed_features"
 PHYSICS_INFORMED_FEATURES_LABEL = "Physics-Informed Features"
 FLIP_MODEL_LABELS = {
     GP_MODEL_KIND: "Gaußprozess",
+    ORDINAL_GP_MODEL_KIND: "Ordinaler Gaußprozess",
     RANDOM_FOREST_MODEL_KIND: "Random Forest",
     MLP_MODEL_KIND: "Neuronales Netzwerk (MLP)",
 }
 MODEL_APPROACH_BY_KIND = {
     GP_MODEL_KIND: PHYSICS_INFORMED_FEATURES,
+    ORDINAL_GP_MODEL_KIND: PHYSICS_INFORMED_FEATURES,
     RANDOM_FOREST_MODEL_KIND: PHYSICS_INFORMED_FEATURES,
     MLP_MODEL_KIND: PHYSICS_INFORMED_FEATURES,
 }
@@ -32,14 +35,20 @@ MODEL_APPROACH_LABELS = {PHYSICS_INFORMED_FEATURES: PHYSICS_INFORMED_FEATURES_LA
 FLIP_CLASSES = ("not_flipped", "flipped", "overflipped")
 SCHEMA_VERSION = 2
 FEATURE_SCHEMA = [{"name": name, "unit": unit} for name, unit in FEATURES]
-GP_TRUSTED_TYPES = (
-    "sklearn.gaussian_process._gpc._BinaryGaussianProcessClassifierLaplace",
+GP_KERNEL_TYPES = (
     "sklearn.gaussian_process.kernels.ConstantKernel",
     "sklearn.gaussian_process.kernels.Product",
     "sklearn.gaussian_process.kernels.RBF",
 )
 TRUSTED_TYPES_BY_KIND = {
-    GP_MODEL_KIND: GP_TRUSTED_TYPES,
+    GP_MODEL_KIND: (
+        "sklearn.gaussian_process._gpc._BinaryGaussianProcessClassifierLaplace",
+        *GP_KERNEL_TYPES,
+    ),
+    ORDINAL_GP_MODEL_KIND: (
+        "bibazu_autotune.ml.ordinal_gaussian_process.OrdinalGaussianProcessClassifier",
+        *GP_KERNEL_TYPES,
+    ),
     RANDOM_FOREST_MODEL_KIND: ("sklearn.tree._tree.Tree",),
     MLP_MODEL_KIND: (),
 }
@@ -208,6 +217,10 @@ def _matches_model_kind(estimator, model_kind):
             type(classifier) is GaussianProcessClassifier
             and classifier.multi_class == "one_vs_rest"
         )
+    if model_kind == ORDINAL_GP_MODEL_KIND:
+        from .ordinal_gaussian_process import OrdinalGaussianProcessClassifier
+
+        return type(classifier) is OrdinalGaussianProcessClassifier
     if model_kind == MLP_MODEL_KIND:
         from sklearn.neural_network import MLPClassifier
 
