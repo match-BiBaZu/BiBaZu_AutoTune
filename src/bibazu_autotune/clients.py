@@ -115,6 +115,7 @@ class VisionClient(Client):
         storage_profile=None,
         output_directory=None,
         presence_confirm_seconds=None,
+        measure_belt_lift=False,
     ):
         return self.request(
             "POST",
@@ -130,6 +131,7 @@ class VisionClient(Client):
                     if presence_confirm_seconds is not None
                     else {}
                 ),
+                **({"measure_belt_lift": True} if measure_belt_lift else {}),
                 **(
                     {"storage_profile": storage_profile, "output_directory": output_directory}
                     if storage_profile is not None
