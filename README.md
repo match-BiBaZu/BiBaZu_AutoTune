@@ -43,6 +43,10 @@ Nach dem Training in **BiBaZu AutoTune Training** ein Bauteil und die
 Pose-zu-Pose-Transition in AutoTune wählen. Anschließend **Berechnung durchführen**,
 eine Zeile für Array und Düsen auswählen und **ML-Empfehlung …** öffnen.
 Modell und Druck-/Impulsraster einstellen und **Raster bewerten** wählen.
+Im **Diagramm** zeigt die Heatmap die geschätzte Wahrscheinlichkeit je
+Kombination. Die Klassen lassen sich umschalten. Eine Umrandung markiert die
+Empfehlung, die Schraffur weist auf Extrapolation hin. Ein Klick zeigt die
+Werte der ausgewählten Zelle und markiert die passende Zeile unter **Tabelle**.
 Die Modellauswahl kennzeichnet Gaußprozess, ordinalen Gaußprozess, Random Forest
 und neuronales Netzwerk mit **Physics-Informed Features**.
 Der Vorschlag zeigt das Paar mit der höchsten Wahrscheinlichkeit für

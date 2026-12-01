@@ -3,6 +3,7 @@
 from PyQt6.QtCore import QAbstractTableModel, Qt, QThread
 from PyQt6.QtGui import QBrush, QColor
 from PyQt6.QtWidgets import (
+    QAbstractItemView,
     QComboBox,
     QDialog,
     QFormLayout,
@@ -11,7 +12,9 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QSpinBox,
     QTableView,
+    QTabWidget,
     QVBoxLayout,
+    QWidget,
 )
 
 from ..recipes import LIMITS
@@ -24,6 +27,7 @@ from .artifacts import (
     model_directory,
     read_metadata,
 )
+from .grid_heatmap import CLASS_LABELS, GridHeatmap, legend_swatch, point_summary
 from .search import GridRange, grid_axes, score_grid
 
 PROBABILITY_HEADERS = tuple(f"P({label})" for label in FLIP_CLASSES)
@@ -116,7 +120,7 @@ class RecommendationDialog(QDialog):
     def __init__(self, context, part_hash, setup, pressure, duration, parent=None):
         super().__init__(parent)
         self.setWindowTitle("ML-Empfehlung · Druck und Impulsdauer")
-        self.resize(1040, 540)
+        self.resize(1080, 680)
         self.context = context
         self.part_hash = part_hash
         self.worker = None
@@ -149,12 +153,39 @@ class RecommendationDialog(QDialog):
         self.status = QLabel()
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
-        table = QTableView()
-        self.grid = GridTable(table)
-        table.setModel(self.grid)
-        table.horizontalHeader().setStretchLastSection(True)
-        table.horizontalHeader().setDefaultSectionSize(135)
-        layout.addWidget(table, 1)
+        self.views = QTabWidget()
+        chart = QWidget()
+        chart_layout = QVBoxLayout(chart)
+        chart_controls = QHBoxLayout()
+        chart_controls.addWidget(QLabel("Farbe zeigt"))
+        self.probability = QComboBox()
+        chart_controls.addWidget(self.probability)
+        chart_controls.addStretch()
+        for caption, extrapolation in (("Empfehlung", False), ("Extrapolation", True)):
+            swatch = QLabel()
+            swatch.setPixmap(legend_swatch(extrapolation))
+            chart_controls.addWidget(swatch)
+            chart_controls.addWidget(QLabel(caption))
+        chart_layout.addLayout(chart_controls)
+        self.heatmap = GridHeatmap()
+        chart_layout.addWidget(self.heatmap, 1)
+        self.views.addTab(chart, "Diagramm")
+        self.table = QTableView()
+        self.grid = GridTable(self.table)
+        self.table.setModel(self.grid)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.horizontalHeader().setDefaultSectionSize(135)
+        self.views.addTab(self.table, "Tabelle")
+        layout.addWidget(self.views, 1)
+        self.point_details = QLabel()
+        self.point_details.setTextFormat(Qt.TextFormat.PlainText)
+        self.point_details.setWordWrap(True)
+        layout.addWidget(self.point_details)
+        self.probability.currentIndexChanged.connect(self.update_heatmap_probability)
+        self.heatmap.point_selected.connect(self.select_row)
+        self.table.selectionModel().currentRowChanged.connect(self.show_selected_point)
         self.models.currentIndexChanged.connect(self.invalidate)
         self.refresh_models()
 
@@ -217,7 +248,7 @@ class RecommendationDialog(QDialog):
         self.invalidate()
 
     def invalidate(self, *_):
-        self.grid.show_points(())
+        self.show_points(())
         self.update_controls()
         if not self.setup_current:
             self.status.setText("Aufbau geändert. ML-Empfehlung erneut öffnen.")
@@ -261,7 +292,7 @@ class RecommendationDialog(QDialog):
             self.status.setText("Modell oder Suche nicht verfügbar: " + worker.error)
             return
         metadata, rows = worker.result
-        self.grid.show_points(rows)
+        self.show_points(rows)
         best = rows[0]
         details = [f"{label}: {value:.1%}" for label, value in best.probabilities.items()]
         missing = [label for label in FLIP_CLASSES if label not in best.probabilities]
@@ -279,6 +310,38 @@ class RecommendationDialog(QDialog):
         self.status.setText(
             f"Vorschlag {best.pressure_mbar} mbar SPS / {best.pulse_duration_ms} ms "
             f"· analytisch {best.analytical_mbar:.2f} mbar Überdruck\n" + " · ".join(details)
+        )
+
+    def show_points(self, rows):
+        self.grid.show_points(rows)
+        self.heatmap.set_points(rows)
+        self.probability.blockSignals(True)
+        self.probability.clear()
+        self.probability.setEnabled(bool(rows))
+        if rows:
+            for label, caption in CLASS_LABELS.items():
+                if label in rows[0].probabilities:
+                    self.probability.addItem(f"P({caption})", label)
+            self.select_row(0)
+        else:
+            self.point_details.clear()
+        self.probability.blockSignals(False)
+
+    def update_heatmap_probability(self, _):
+        label = self.probability.currentData()
+        if label is not None:
+            self.heatmap.set_probability(label)
+
+    def select_row(self, row):
+        index = self.grid.index(row, 0)
+        self.table.setCurrentIndex(index)
+        self.table.scrollTo(index)
+
+    def show_selected_point(self, current, previous):
+        row = current.row()
+        self.heatmap.set_selected(row)
+        self.point_details.setText(
+            "Ausgewählt · " + point_summary(self.grid.rows[row]) if current.isValid() else ""
         )
 
     def done(self, result):
