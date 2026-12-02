@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ..recipes import LIMITS
 from .features import FEATURES, setpoint
 
 MAX_POINTS = 10_000
@@ -32,6 +33,7 @@ class GridPoint:
     analytical_mbar: float
     probabilities: dict[str, float]
     outside_features: tuple[str, ...]
+    selection_score: float
 
     @property
     def flip_probability(self):
@@ -44,6 +46,30 @@ def grid_axes(pressure, duration):
     if len(pressures) * len(durations) > MAX_POINTS:
         raise ValueError(f"Das Raster darf höchstens {MAX_POINTS} Parameterpaare enthalten.")
     return pressures, durations
+
+
+def _selection_scores(pressures, durations, flip_probabilities):
+    p_min, p_max, _ = LIMITS["pressure_mbar"]
+    t_min, t_max, _ = LIMITS["pulse_duration_ms"]
+    grid = flip_probabilities.reshape(len(durations), len(pressures))
+    scores = []
+    for row, duration in enumerate(durations):
+        duration_preference = (t_max - duration) / (t_max - t_min)
+        for column, pressure in enumerate(pressures):
+            pressure_preference = (p_max - pressure) / (p_max - p_min)
+            center = grid[row, column]
+            window = grid[max(0, row - 1) : row + 2, max(0, column - 1) : column + 2]
+            neighbor_mean = center
+            if window.size > 1:
+                neighbor_mean = (window.sum() - center) / (window.size - 1)
+            score = (
+                0.90 * center
+                + 0.08 * neighbor_mean
+                + 0.01 * pressure_preference
+                + 0.01 * duration_preference
+            )
+            scores.append(float(score))
+    return scores
 
 
 def score_grid(model, context, pressure, duration):
@@ -71,6 +97,8 @@ def score_grid(model, context, pressure, duration):
         or not np.allclose(probabilities.sum(axis=1), 1)
     ):
         raise ValueError("Das Modell lieferte ungültige Wahrscheinlichkeiten.")
+    flip_probabilities = probabilities[:, model.classes.index("flipped")]
+    scores = _selection_scores(pressures, durations, flip_probabilities)
     points = [
         GridPoint(
             row[0],
@@ -78,9 +106,10 @@ def score_grid(model, context, pressure, duration):
             row[2],
             {label: float(p) for label, p in zip(model.classes, probability, strict=True)},
             tuple(name for (name, _), flag in zip(FEATURES, flags, strict=True) if flag),
+            score,
         )
-        for row, probability, flags in zip(rows, probabilities, outside, strict=True)
+        for row, probability, flags, score in zip(rows, probabilities, outside, scores, strict=True)
     ]
     return sorted(
-        points, key=lambda row: (-row.flip_probability, row.pressure_mbar, row.pulse_duration_ms)
+        points, key=lambda row: (-row.selection_score, row.pressure_mbar, row.pulse_duration_ms)
     )

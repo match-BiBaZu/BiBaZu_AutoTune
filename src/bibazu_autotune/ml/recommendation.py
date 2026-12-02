@@ -1,4 +1,4 @@
-"""Display model probabilities for a fixed setup. This dialog only reads inputs."""
+"""Display model probabilities and rank setpoints for a fixed setup."""
 
 from PyQt6.QtCore import QAbstractTableModel, Qt, QThread
 from PyQt6.QtGui import QBrush, QColor
@@ -32,6 +32,7 @@ class GridTable(QAbstractTableModel):
     headers = (
         "Druck [mbar SPS]",
         "Impuls [ms]",
+        "Score",
         "Analytisch [mbar]",
         *PROBABILITY_HEADERS,
         "Bereich",
@@ -72,6 +73,7 @@ class GridTable(QAbstractTableModel):
             values = (
                 str(point.pressure_mbar),
                 str(point.pulse_duration_ms),
+                f"{point.selection_score:.4f}",
                 f"{point.analytical_mbar:.2f}",
                 *(
                     f"{point.probabilities[label]:.1%}" if label in point.probabilities else "—"
@@ -158,22 +160,11 @@ class RecommendationDialog(QDialog):
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         self.views = QTabWidget()
-        chart = QWidget()
-        chart_layout = QVBoxLayout(chart)
-        chart_controls = QHBoxLayout()
-        chart_controls.addWidget(QLabel("Farbe zeigt"))
         self.probability = QComboBox()
-        chart_controls.addWidget(self.probability)
-        chart_controls.addStretch()
-        for caption, extrapolation in (("Empfehlung", False), ("Extrapolation", True)):
-            swatch = QLabel()
-            swatch.setPixmap(legend_swatch(extrapolation))
-            chart_controls.addWidget(swatch)
-            chart_controls.addWidget(QLabel(caption))
-        chart_layout.addLayout(chart_controls)
         self.heatmap = GridHeatmap()
-        chart_layout.addWidget(self.heatmap, 1)
-        self.views.addTab(chart, "Diagramm")
+        self.add_map_tab("Diagramm", self.heatmap, self.probability)
+        self.score_map = GridHeatmap(show_scores=True)
+        self.add_map_tab("Score-Map", self.score_map)
         self.table = QTableView()
         self.grid = GridTable(self.table)
         self.table.setModel(self.grid)
@@ -181,6 +172,7 @@ class RecommendationDialog(QDialog):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.horizontalHeader().setDefaultSectionSize(135)
+        self.table.setColumnWidth(self.grid.headers.index("Score"), 80)
         self.views.addTab(self.table, "Tabelle")
         layout.addWidget(self.views, 1)
         self.point_details = QLabel()
@@ -189,8 +181,26 @@ class RecommendationDialog(QDialog):
         layout.addWidget(self.point_details)
         self.probability.currentIndexChanged.connect(self.update_heatmap_probability)
         self.heatmap.point_selected.connect(self.select_row)
+        self.score_map.point_selected.connect(self.select_row)
         self.table.selectionModel().currentRowChanged.connect(self.show_selected_point)
         self.refresh_models()
+
+    def add_map_tab(self, title, heatmap, probability=None):
+        chart = QWidget()
+        layout = QVBoxLayout(chart)
+        controls = QHBoxLayout()
+        if probability is not None:
+            controls.addWidget(QLabel("Farbe zeigt"))
+            controls.addWidget(probability)
+        controls.addStretch()
+        for caption, extrapolation in (("Empfehlung", False), ("Extrapolation", True)):
+            swatch = QLabel()
+            swatch.setPixmap(legend_swatch(extrapolation))
+            controls.addWidget(swatch)
+            controls.addWidget(QLabel(caption))
+        layout.addLayout(controls)
+        layout.addWidget(heatmap, 1)
+        self.views.addTab(chart, title)
 
     def range_widgets(self, layout, label, field, initial):
         low, high, _ = LIMITS[field]
@@ -308,12 +318,14 @@ class RecommendationDialog(QDialog):
             details.append("An neuen Bauteilen ungeprüft")
         self.status.setText(
             f"Vorschlag {best.pressure_mbar} mbar SPS / {best.pulse_duration_ms} ms "
+            f"· Score {best.selection_score:.4f} "
             f"· analytisch {best.analytical_mbar:.2f} mbar Überdruck\n" + " · ".join(details)
         )
 
     def show_points(self, rows):
         self.grid.show_points(rows)
         self.heatmap.set_points(rows)
+        self.score_map.set_points(rows)
         self.probability.blockSignals(True)
         self.probability.clear()
         self.probability.setEnabled(bool(rows))
@@ -329,7 +341,7 @@ class RecommendationDialog(QDialog):
     def update_heatmap_probability(self, _):
         label = self.probability.currentData()
         if label is not None:
-            self.heatmap.set_probability(label)
+            self.heatmap.update_colors(label)
 
     def select_row(self, row):
         index = self.grid.index(row, 0)
@@ -339,6 +351,7 @@ class RecommendationDialog(QDialog):
     def show_selected_point(self, current, previous):
         row = current.row()
         self.heatmap.set_selected(row)
+        self.score_map.set_selected(row)
         self.point_details.setText(
             "Ausgewählt · " + point_summary(self.grid.rows[row]) if current.isValid() else ""
         )

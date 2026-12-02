@@ -13,12 +13,13 @@ from test_model_gui import prepare
 
 from bibazu_autotune.ml.artifacts import FLIP_CLASSES, GP_MODEL_KIND, ORDINAL_GP_MODEL_KIND
 from bibazu_autotune.ml.features import FEATURES, context_for_candidate, context_from_snapshot
+from bibazu_autotune.ml.grid_heatmap import heatmap_color
 from bibazu_autotune.ml.model_catalog import ModelPicker
 from bibazu_autotune.ml.recommendation import RecommendationDialog
 from bibazu_autotune.ml.search import GridRange, grid_axes, score_grid
 
 
-def test_grid_tie_breaking_limits_and_out_of_range():
+def test_grid_prefers_lower_setpoints_and_checks_bounds():
     pytest.importorskip("threadpoolctl")
 
     class Context:
@@ -49,6 +50,90 @@ def test_grid_tie_breaking_limits_and_out_of_range():
         grid_axes(GridRange(0, 6000, 1), GridRange(1, 500, 1))
     with pytest.raises(ValueError, match="6000"):
         grid_axes(GridRange(0, 6001, 1), GridRange(1, 1, 1))
+
+
+def score_probability_grid(flip_by_pair, pressure, duration):
+    pytest.importorskip("threadpoolctl")
+    context = SimpleNamespace(
+        analytical_gauge=lambda duration: 1500 + duration,
+        row=lambda p, t, reference: (p, t, reference, *([1.0] * (len(FEATURES) - 3))),
+    )
+
+    def probabilities(features):
+        flip = np.array([flip_by_pair[p, t] for p, t in features[:, :2]])
+        return np.column_stack((1 - flip, flip))
+
+    model = SimpleNamespace(
+        classes=("not_flipped", "flipped"),
+        feature_bounds=np.tile([0, 6000], (len(FEATURES), 1)),
+        probabilities=probabilities,
+    )
+    return score_grid(model, context, pressure, duration)
+
+
+def test_neighbor_mean_can_outweigh_higher_nominal_probability():
+    pressure = GridRange(1000, 1500, 100)
+    nominal_probabilities = [0.50, 0.95, 0.50, 0.85, 0.93, 0.85]
+    flip_by_pair = {
+        (p, 50): flip
+        for p, flip in zip(pressure.values("pressure_mbar"), nominal_probabilities, strict=True)
+    }
+    ranked = score_probability_grid(flip_by_pair, pressure, GridRange(50, 50, 1))
+    isolated_peak = next(point for point in ranked if point.pressure_mbar == 1100)
+
+    assert ranked[0].pressure_mbar == 1400
+    assert ranked[0].flip_probability == 0.93
+    assert ranked[0].selection_score == pytest.approx(0.9216847027)
+    assert isolated_peak.flip_probability == 0.95
+    assert isolated_peak.selection_score == pytest.approx(0.9121847027)
+
+
+def test_grid_score_uses_only_existing_neighbors_including_diagonals():
+    flip_by_pair = {
+        (1000, 40): 0.11,
+        (1100, 40): 0.24,
+        (1200, 40): 0.31,
+        (1000, 50): 0.42,
+        (1100, 50): 0.59,
+        (1200, 50): 0.63,
+        (1000, 60): 0.71,
+        (1100, 60): 0.86,
+        (1200, 60): 0.97,
+    }
+    ranked = score_probability_grid(flip_by_pair, GridRange(1000, 1200, 100), GridRange(40, 60, 10))
+    scores = {
+        (point.pressure_mbar, point.pulse_duration_ms): point.selection_score for point in ranked
+    }
+
+    expected_neighbor_means = {
+        (1000, 40): (0.24 + 0.42 + 0.59) / 3,
+        (1100, 40): (0.11 + 0.31 + 0.42 + 0.59 + 0.63) / 5,
+        (1100, 50): (0.11 + 0.24 + 0.31 + 0.42 + 0.63 + 0.71 + 0.86 + 0.97) / 8,
+    }
+    for (p, t), mean in expected_neighbor_means.items():
+        expected = 0.90 * flip_by_pair[p, t] + 0.08 * mean + 0.01 * (1 - p / 6000)
+        expected += 0.01 * (1 - (t - 1) / 499)
+        assert scores[p, t] == pytest.approx(expected)
+
+
+def test_single_cell_uses_its_own_probability_for_the_neighbor_mean():
+    ranked = score_probability_grid({(0, 1): 0.6}, GridRange(0, 0, 1), GridRange(1, 1, 1))
+    assert ranked[0].selection_score == pytest.approx(0.98 * 0.6 + 0.02)
+
+
+def test_grid_breaks_equal_scores_by_pressure_then_duration(monkeypatch):
+    monkeypatch.setattr(
+        "bibazu_autotune.ml.search._selection_scores",
+        lambda pressures, durations, _: [0.5] * (len(pressures) * len(durations)),
+    )
+    flip_by_pair = {(p, t): 0.5 for p in (1000, 1100) for t in (40, 50)}
+    ranked = score_probability_grid(flip_by_pair, GridRange(1000, 1100, 100), GridRange(40, 50, 10))
+    assert [(point.pressure_mbar, point.pulse_duration_ms) for point in ranked] == [
+        (1000, 40),
+        (1000, 50),
+        (1100, 40),
+        (1100, 50),
+    ]
 
 
 def test_actual_autotune_candidate_and_archived_snapshot_share_features(
@@ -177,7 +262,7 @@ def test_model_picker_filters_sorts_and_preserves_selection_on_reload(
     dialog.close()
 
 
-def test_scored_grid_links_diagram_and_table_and_clears_after_input_change(
+def test_scored_grid_links_maps_and_table_and_clears_after_input_change(
     qt_application, tmp_path, monkeypatch
 ):
     pytest.importorskip("threadpoolctl")
@@ -220,9 +305,22 @@ def test_scored_grid_links_diagram_and_table_and_clears_after_input_change(
         assert dialog.probability.count() == 2
         assert dialog.probability.findData("overflipped") == -1
         chart = dialog.heatmap
+        score_map = dialog.score_map
+        assert score_map.points == chart.points
+        assert score_map.locations == chart.locations
+        assert score_map.selected_row == chart.selected_row == 0
+        best_score = chart.points[0].selection_score
+        score_text = f"{best_score:.4f}"
+        score_column = dialog.grid.headers.index("Score")
+        assert dialog.grid.index(0, score_column).data() == score_text
+        assert f"Score {score_text}" in dialog.status.text()
+        assert f"Score {score_text}" in dialog.point_details.text()
+        score_color = heatmap_color(best_score).rgb()
+        assert score_map.image.pixel(1, 0) == score_color
         flip_color = chart.image.pixelColor(0, 0)
         dialog.probability.setCurrentIndex(dialog.probability.findData("not_flipped"))
         assert chart.image.pixelColor(0, 0) != flip_color
+        assert score_map.image.pixel(1, 0) == score_color
 
         upper_left = chart.cell_rect(chart.plot_area(), 0, 1).center().toPoint()
         QTest.mouseClick(chart, Qt.MouseButton.LeftButton, pos=upper_left)
@@ -231,11 +329,23 @@ def test_scored_grid_links_diagram_and_table_and_clears_after_input_change(
         QTest.keyClick(chart, Qt.Key.Key_Down)
         assert "800 mbar SPS / 100 ms" in dialog.point_details.text()
 
+        score_tab = score_map.parentWidget()
+        assert dialog.views.tabText(dialog.views.indexOf(score_tab)) == "Score-Map"
+        dialog.views.setCurrentWidget(score_tab)
+        lower_right = score_map.cell_rect(score_map.plot_area(), 1, 0).center().toPoint()
+        QTest.mouseClick(score_map, Qt.MouseButton.LeftButton, pos=lower_right)
+        assert "1200 mbar SPS / 100 ms" in dialog.point_details.text()
+        assert chart.selected_row == score_map.selected_row == dialog.table.currentIndex().row()
+        QTest.keyClick(score_map, Qt.Key.Key_Left)
+        assert "800 mbar SPS / 100 ms" in dialog.point_details.text()
+        assert chart.selected_row == score_map.selected_row == dialog.table.currentIndex().row()
+
         dialog.views.setCurrentWidget(dialog.table)
         dialog.table.setCurrentIndex(dialog.grid.index(0, 0))
-        assert chart.selected_row == 0
+        assert chart.selected_row == score_map.selected_row == 0
         dialog.pressure[0].setValue(900)
         assert chart.image.isNull()
+        assert score_map.image.isNull()
         assert dialog.grid.rowCount() == 0
         assert not dialog.probability.isEnabled()
         assert not dialog.point_details.text()

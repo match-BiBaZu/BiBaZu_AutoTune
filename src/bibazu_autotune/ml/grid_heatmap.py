@@ -39,6 +39,7 @@ def point_summary(point, separator=" · "):
     return separator.join(
         [
             f"{point.pressure_mbar} mbar SPS / {point.pulse_duration_ms} ms",
+            f"Score {point.selection_score:.4f}",
             *(f"{CLASS_LABELS[label]} {value:.1%}" for label, value in point.probabilities.items()),
             f"Analytisch {point.analytical_mbar:.2f} mbar",
             *(["Extrapolation"] if point.outside_features else []),
@@ -46,8 +47,8 @@ def point_summary(point, separator=" · "):
     )
 
 
-def probability_color(probability):
-    level = max(0.0, min(1.0, probability)) * (len(COLORS) - 1)
+def heatmap_color(value):
+    level = max(0.0, min(1.0, value)) * (len(COLORS) - 1)
     lower = min(int(level), len(COLORS) - 2)
     fraction = level - lower
     start, end = QColor(COLORS[lower]), QColor(COLORS[lower + 1])
@@ -67,11 +68,13 @@ def tick_indices(length):
 class GridHeatmap(QWidget):
     point_selected = pyqtSignal(int)
 
-    def __init__(self):
+    def __init__(self, *, show_scores=False):
         super().__init__()
         self.setMinimumSize(420, 290)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setAccessibleName("Wahrscheinlichkeiten im Druck- und Impulsdauerraster")
+        self.show_scores = show_scores
+        metric = "Scores" if show_scores else "Wahrscheinlichkeiten"
+        self.setAccessibleName(f"{metric} im Druck- und Impulsdauerraster")
         self.points = ()
         self.selected_row = -1
         self.image = QImage()
@@ -88,14 +91,13 @@ class GridHeatmap(QWidget):
         ]
         self.rows_by_location = {location: row for row, location in enumerate(self.locations)}
         self.selected_row = -1
-        self.set_probability("flipped")
+        self.update_colors()
 
-    def set_probability(self, label):
+    def update_colors(self, label="flipped"):
         self.image = QImage(len(self.pressures), len(self.durations), QImage.Format.Format_RGB32)
         for point, (column, row) in zip(self.points, self.locations, strict=True):
-            self.image.setPixelColor(
-                column, len(self.durations) - row - 1, probability_color(point.probabilities[label])
-            )
+            value = point.selection_score if self.show_scores else point.probabilities[label]
+            self.image.setPixelColor(column, len(self.durations) - row - 1, heatmap_color(value))
         self.update()
 
     def set_selected(self, row):
@@ -168,7 +170,7 @@ class GridHeatmap(QWidget):
             painter.drawText(
                 self.rect(),
                 Qt.AlignmentFlag.AlignCenter,
-                "Raster bewerten, um die Heatmap zu sehen.",
+                "Raster bewerten, um Ergebnisse zu sehen.",
             )
             return
         area = self.plot_area()
@@ -233,7 +235,7 @@ class GridHeatmap(QWidget):
             painter.drawText(
                 QRectF(scale.right() + 7, y - 9, 43, 18),
                 Qt.AlignmentFlag.AlignVCenter,
-                f"{percent} %",
+                f"{percent / 100:.2f}" if self.show_scores else f"{percent} %",
             )
 
     def draw_marker(self, painter, area, row, color):
