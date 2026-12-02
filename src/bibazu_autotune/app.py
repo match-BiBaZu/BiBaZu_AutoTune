@@ -543,20 +543,12 @@ class MainWindow(QMainWindow):
         except ValueError as exc:
             self.autotune_status.setText(f"ML-Empfehlung nicht verfügbar: {exc}")
             return
-        array = parameters["arrays"][candidate.mount.array_index - 1]
         setup = (
             f"{settings.analysis.path.stem} · Array {candidate.mount.array_index} · "
             f"{candidate.nozzle_label} · Offset {context.offset_mm:g} mm · "
             f"Band {context.conveyor_speed_mm_per_sec:g} mm/s · Verzögerung {context.delay_ms:g} ms"
         )
-        dialog = RecommendationDialog(
-            context,
-            settings.analysis.sha256,
-            setup,
-            array["pressure_mbar"],
-            candidate.pulse_ms,
-            self,
-        )
+        dialog = RecommendationDialog(context, settings.analysis.sha256, setup, self)
         settings.inputs_changed.connect(dialog.invalidate_setup)
         self.autotune_results.selection_changed.connect(dialog.invalidate_setup)
         self.editor.parameters_changed.connect(dialog.invalidate_setup)

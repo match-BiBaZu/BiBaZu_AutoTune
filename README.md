@@ -48,7 +48,7 @@ Kombination. Die Klassen lassen sich umschalten. Eine Umrandung markiert die
 Empfehlung, die Schraffur weist auf Extrapolation hin. Ein Klick zeigt die
 Werte der ausgewählten Zelle und markiert die passende Zeile unter **Tabelle**.
 Die Modellauswahl kennzeichnet Gaußprozess, ordinalen Gaußprozess, Random Forest
-und neuronales Netzwerk mit **Physics-Informed Features**.
+und beide MLP-Varianten mit **Physics-Informed Features**.
 Der Vorschlag zeigt das Paar mit der höchsten Wahrscheinlichkeit für
 `flipped`, die verfügbaren Klassenwahrscheinlichkeiten und den analytischen
 Überdruck als Referenz. Die Suche ändert keine Editor- oder SPS-Parameter.

@@ -1,5 +1,6 @@
 """Ranking, bounds and dialog integration of read-only GP recommendations."""
 
+import json
 from dataclasses import asdict
 from types import SimpleNamespace
 
@@ -10,8 +11,9 @@ from PyQt6.QtTest import QTest
 from test_gui import offline_window as offline_window
 from test_model_gui import prepare
 
-from bibazu_autotune.ml.artifacts import FLIP_CLASSES
+from bibazu_autotune.ml.artifacts import FLIP_CLASSES, GP_MODEL_KIND, ORDINAL_GP_MODEL_KIND
 from bibazu_autotune.ml.features import FEATURES, context_for_candidate, context_from_snapshot
+from bibazu_autotune.ml.model_catalog import ModelPicker
 from bibazu_autotune.ml.recommendation import RecommendationDialog
 from bibazu_autotune.ml.search import GridRange, grid_axes, score_grid
 
@@ -84,15 +86,95 @@ def test_actual_autotune_candidate_and_archived_snapshot_share_features(
     opened = []
 
     def close_dialog():
-        opened.append(window.ml_dialog.status.text())
+        dialog = window.ml_dialog
+        opened.append(
+            (
+                dialog.status.text(),
+                [widget.value() for widget in dialog.pressure],
+                [widget.value() for widget in dialog.duration],
+            )
+        )
         window.ml_dialog.reject()
 
     monkeypatch.setattr("bibazu_autotune.ml.recommendation.model_directory", lambda: tmp_path)
     QTimer.singleShot(0, close_dialog)
     window.ml_button.click()
-    assert opened and "kein trainiertes Modell" in opened[0]
+    status, pressure, duration = opened[0]
+    assert "kein trainiertes Modell" in status
+    assert pressure == [1000, 6000, 100]
+    assert duration == [20, 100, 10]
+    pressures, durations = grid_axes(GridRange(*pressure), GridRange(*duration))
+    assert len(pressures) * len(durations) == 459
     assert window.editor.parameters() == parameters
     assert not services.calls and not errors
+
+
+def write_model(path, kind, created_utc=None, trials=None, *, name="Flipmodell"):
+    path.mkdir()
+    (path / "metadata.json").write_text(
+        json.dumps(
+            {
+                "name": name,
+                "model_kind": kind,
+                "created_utc": created_utc,
+                "trials": trials,
+                "part_groups": ["test-a", "test-b"],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_model_picker_filters_sorts_and_preserves_selection_on_reload(
+    qt_application, tmp_path, monkeypatch
+):
+    older = tmp_path / "old"
+    newer = tmp_path / "new"
+    newest = tmp_path / "ordinal"
+    write_model(older, GP_MODEL_KIND, "2025-12-31T14:00:00+00:00", 1000)
+    write_model(newer, GP_MODEL_KIND, "2026-01-01T14:00:00+00:00", 90)
+    write_model(
+        newest,
+        ORDINAL_GP_MODEL_KIND,
+        "2026-02-01T15:00:00+00:00",
+        9,
+        name="Flipmodell · Ordinaler Gaußprozess",
+    )
+    write_model(tmp_path / "legacy", GP_MODEL_KIND)
+    write_model(tmp_path / ".training-staging", GP_MODEL_KIND, "2026-12-01T15:00:00+00:00", 1500)
+    invalid = tmp_path / "invalid"
+    invalid.mkdir()
+    (invalid / "metadata.json").write_text("{", encoding="utf-8")
+    monkeypatch.setattr("bibazu_autotune.ml.recommendation.model_directory", lambda: tmp_path)
+    dialog = RecommendationDialog(None, "test", "Simulierter Aufbau")
+    assert dialog.selected_model.path == newest
+    assert "9 Versuche" in dialog.model_summary.text()
+
+    def choose_older(picker):
+        def column(index):
+            return [picker.proxy.index(row, index).data() for row in range(picker.proxy.rowCount())]
+
+        assert column(0)[0] == "Flipmodell"
+        assert column(3) == [9, 90, 1000, "—", "—"]
+        assert column(4)[:3] == [2, 2, 2]
+        assert picker.selected_model().path == newest
+        picker.kind.setCurrentIndex(picker.kind.findData("Gaußprozess"))
+        assert column(3) == [90, 1000, "—"]
+        assert column(4) == [2, 2, 2]
+        picker.table.sortByColumn(3, Qt.SortOrder.DescendingOrder)
+        assert column(3) == [1000, 90, "—"]
+        picker.table.selectRow(0)
+        picker.confirm.click()
+        return picker.result()
+
+    monkeypatch.setattr(ModelPicker, "exec", choose_older)
+    dialog.open_model_picker()
+    assert dialog.selected_model.path == older
+    assert "1000 Versuche" in dialog.model_summary.text()
+    write_model(tmp_path / "fresh", GP_MODEL_KIND, "2026-02-02T15:00:00+00:00", 1200)
+    dialog.reload.click()
+    assert dialog.selected_model.path == older
+    dialog.close()
 
 
 def test_scored_grid_links_diagram_and_table_and_clears_after_input_change(
@@ -116,12 +198,14 @@ def test_scored_grid_links_diagram_and_table_and_clears_after_input_change(
         probabilities=probabilities,
         metadata={"part_groups": ["test"], "validation": {"status": "validated"}},
     )
+    write_model(tmp_path / "model", GP_MODEL_KIND)
     monkeypatch.setattr("bibazu_autotune.ml.recommendation.model_directory", lambda: tmp_path)
     monkeypatch.setattr("bibazu_autotune.ml.recommendation.load_model", lambda _: model)
-    dialog = RecommendationDialog(context, "test", "Simulierter Aufbau", 800, 100)
-    dialog.models.addItem("Testmodell", tmp_path)
+    dialog = RecommendationDialog(context, "test", "Simulierter Aufbau")
+    dialog.pressure[0].setValue(800)
     dialog.pressure[1].setValue(1200)
     dialog.pressure[2].setValue(400)
+    dialog.duration[0].setValue(100)
     dialog.duration[1].setValue(110)
     dialog.show()
     try:

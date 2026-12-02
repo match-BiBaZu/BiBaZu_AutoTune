@@ -18,19 +18,14 @@ from PyQt6.QtWidgets import (
 )
 
 from ..recipes import LIMITS
-from .artifacts import (
-    FLIP_CLASSES,
-    FLIP_MODEL_LABELS,
-    MODEL_APPROACH_LABELS,
-    load_model,
-    model_approach,
-    model_directory,
-    read_metadata,
-)
+from .artifacts import FLIP_CLASSES, load_model, model_directory
 from .grid_heatmap import CLASS_LABELS, GridHeatmap, legend_swatch, point_summary
+from .model_catalog import ModelPicker, read_catalog
 from .search import GridRange, grid_axes, score_grid
 
 PROBABILITY_HEADERS = tuple(f"P({label})" for label in FLIP_CLASSES)
+DEFAULT_PRESSURE = GridRange(1000, 6000, 100)
+DEFAULT_DURATION = GridRange(20, 100, 10)
 
 
 class GridTable(QAbstractTableModel):
@@ -117,7 +112,7 @@ class SearchWorker(QThread):
 
 
 class RecommendationDialog(QDialog):
-    def __init__(self, context, part_hash, setup, pressure, duration, parent=None):
+    def __init__(self, context, part_hash, setup, parent=None):
         super().__init__(parent)
         self.setWindowTitle("ML-Empfehlung · Druck und Impulsdauer")
         self.resize(1080, 680)
@@ -125,21 +120,30 @@ class RecommendationDialog(QDialog):
         self.part_hash = part_hash
         self.worker = None
         self.setup_current = True
+        self.catalog = []
+        self.selected_model = None
         layout = QVBoxLayout(self)
         setup_label = QLabel(setup)
         setup_label.setWordWrap(True)
         layout.addWidget(setup_label)
         form = QFormLayout()
         catalog = QHBoxLayout()
-        self.models = QComboBox()
+        self.model_summary = QLabel()
+        self.model_summary.setTextFormat(Qt.TextFormat.PlainText)
+        self.model_summary.setWordWrap(True)
+        self.pick_model = QPushButton("Modell auswählen …")
+        self.pick_model.clicked.connect(self.open_model_picker)
         self.reload = QPushButton("Modelle aktualisieren")
         self.reload.clicked.connect(self.refresh_models)
-        catalog.addWidget(self.models, 1)
+        catalog.addWidget(self.model_summary, 1)
+        catalog.addWidget(self.pick_model)
         catalog.addWidget(self.reload)
         form.addRow("Modell", catalog)
-        self.pressure = self.range_widgets(form, "Druck [mbar SPS]", "pressure_mbar", pressure, 100)
+        self.pressure = self.range_widgets(
+            form, "Druck [mbar SPS]", "pressure_mbar", DEFAULT_PRESSURE
+        )
         self.duration = self.range_widgets(
-            form, "Impulsdauer [ms]", "pulse_duration_ms", duration, 10
+            form, "Impulsdauer [ms]", "pulse_duration_ms", DEFAULT_DURATION
         )
         layout.addLayout(form)
         actions = QHBoxLayout()
@@ -186,17 +190,16 @@ class RecommendationDialog(QDialog):
         self.probability.currentIndexChanged.connect(self.update_heatmap_probability)
         self.heatmap.point_selected.connect(self.select_row)
         self.table.selectionModel().currentRowChanged.connect(self.show_selected_point)
-        self.models.currentIndexChanged.connect(self.invalidate)
         self.refresh_models()
 
-    def range_widgets(self, layout, label, field, initial, step):
+    def range_widgets(self, layout, label, field, initial):
         low, high, _ = LIMITS[field]
         widgets = []
         row = QHBoxLayout()
         for caption, minimum, value in (
-            ("Von", low, initial),
-            ("Bis", low, initial),
-            ("Schritt", 1, step),
+            ("Von", low, initial.minimum),
+            ("Bis", low, initial.maximum),
+            ("Schritt", 1, initial.step),
         ):
             spin = QSpinBox()
             spin.setRange(minimum, high)
@@ -209,38 +212,35 @@ class RecommendationDialog(QDialog):
         return widgets
 
     def refresh_models(self):
-        current = self.models.currentData()
-        self.models.blockSignals(True)
-        self.models.clear()
+        previous = self.selected_model
         try:
-            directory = model_directory()
-            if directory.is_dir():
-                for path in sorted(directory.iterdir()):
-                    if not path.is_dir() or path.name.startswith("."):
-                        continue
-                    if not (path / "metadata.json").is_file():
-                        continue
-                    try:
-                        meta = read_metadata(path)
-                        name = str(meta.get("name", path.name))
-                        model_label = FLIP_MODEL_LABELS.get(str(meta.get("model_kind")))
-                        approach_label = MODEL_APPROACH_LABELS.get(model_approach(meta))
-                        if model_label and not name.endswith(f" · {model_label}"):
-                            name = f"{name} · {model_label}"
-                        if approach_label:
-                            name = f"{name} · {approach_label}"
-                        label = f"{name} · {meta.get('created_utc', '')}"
-                    except (OSError, ValueError):
-                        label = f"{path.name} · Metadaten ungültig"
-                    self.models.addItem(label, path)
-            if (index := self.models.findData(current)) >= 0:
-                self.models.setCurrentIndex(index)
+            self.catalog = read_catalog(model_directory())
         except OSError as exc:
-            self.models.blockSignals(False)
-            self.invalidate()
+            self.catalog = []
+            self.select_model(None)
             self.status.setText(f"Modellordner nicht lesbar: {exc}")
             return
-        self.models.blockSignals(False)
+        for model in self.catalog:
+            if previous is not None and model.path == previous.path:
+                self.select_model(model)
+                return
+        default = next((model for model in self.catalog if model.kind), None)
+        self.select_model(default or next(iter(self.catalog), None))
+
+    def open_model_picker(self):
+        picker = ModelPicker(self.catalog, self.selected_model, self)
+        try:
+            if picker.exec() == QDialog.DialogCode.Accepted:
+                model = picker.selected_model()
+                if model is not None and model != self.selected_model:
+                    self.select_model(model)
+        finally:
+            picker.deleteLater()
+
+    def select_model(self, model):
+        self.selected_model = model
+        self.model_summary.setText(model.summary if model is not None else "—")
+        self.model_summary.setToolTip(model.tooltip if model is not None else "")
         self.invalidate()
 
     def invalidate_setup(self):
@@ -252,16 +252,17 @@ class RecommendationDialog(QDialog):
         self.update_controls()
         if not self.setup_current:
             self.status.setText("Aufbau geändert. ML-Empfehlung erneut öffnen.")
-        elif self.models.count() == 0:
+        elif self.selected_model is None:
             self.status.setText("Im Modellordner ist noch kein trainiertes Modell verfügbar.")
         else:
             self.status.setText("")
 
     def update_controls(self):
-        idle = self.worker is None
-        for widget in (self.models, self.reload, *self.pressure, *self.duration):
-            widget.setEnabled(idle and self.setup_current)
-        self.search.setEnabled(idle and self.setup_current and self.models.count() > 0)
+        editable = self.worker is None and self.setup_current
+        for widget in (self.reload, *self.pressure, *self.duration):
+            widget.setEnabled(editable)
+        self.pick_model.setEnabled(editable and bool(self.catalog))
+        self.search.setEnabled(editable and self.selected_model is not None)
 
     def start_search(self):
         if not self.search.isEnabled():
@@ -275,9 +276,7 @@ class RecommendationDialog(QDialog):
             self.status.setText(str(exc))
             return
         self.status.setText(f"Bewerte {len(pressures) * len(durations)} Parameterpaare …")
-        self.worker = SearchWorker(
-            self.models.currentData(), self.context, pressure, duration, self
-        )
+        self.worker = SearchWorker(self.selected_model.path, self.context, pressure, duration, self)
         self.worker.finished.connect(self.show_result)
         self.update_controls()
         self.worker.start()
