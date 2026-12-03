@@ -28,6 +28,7 @@ class ModelEntry:
     created: datetime | None = None
     trials: int | None = None
     parts: int | None = None
+    feature_version: str | None = None
 
     @property
     def kind_label(self):
@@ -54,7 +55,9 @@ class ModelEntry:
 
     @property
     def tooltip(self):
-        return "\n".join(filter(None, (self.approach, f"Modell-ID {self.path.name}")))
+        return "\n".join(
+            filter(None, (self.approach, self.feature_version, f"Modell-ID {self.path.name}"))
+        )
 
 
 def local_training_time(value):
@@ -99,6 +102,7 @@ def read_catalog(directory):
                 name=name,
                 kind=kind,
                 approach=approach,
+                feature_version=str(metadata.get("feature_version") or ""),
                 created=local_training_time(metadata.get("created_utc")),
                 trials=trials if type(trials) is int and trials >= 0 else None,
                 parts=len(groups) if isinstance(groups, list) else None,

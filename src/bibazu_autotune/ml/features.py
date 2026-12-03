@@ -1,12 +1,15 @@
 """Physics-informed features available before a flip is performed."""
 
 from dataclasses import dataclass
+from functools import partial
 from math import isfinite
 from types import SimpleNamespace
+from typing import Callable
 
 from ..analytical_model import AnalyticalPressureModel, ModelConfiguration, NozzleMount
 from ..candidate_transfer import candidate_setup_parameters
 from ..recipes import LIMITS
+from .material_fill import FILL_FEATURES, material_fills
 
 FEATURE_VERSION = "physics-v1"
 FEATURES = (
@@ -23,6 +26,14 @@ FEATURES = (
     ("conveyor_speed_mm_per_sec", "mm/s"),
     ("delay_ms", "ms"),
 )
+FILL_VERSION = "physics-fill-2x2x2-v1"
+FEATURES_BY_VERSION = {FEATURE_VERSION: FEATURES, FILL_VERSION: FEATURES + FILL_FEATURES}
+
+
+def feature_list(version):
+    if not isinstance(version, str) or version not in FEATURES_BY_VERSION:
+        raise ValueError("Das Modell verwendet einen anderen Merkmalsatz.")
+    return FEATURES_BY_VERSION[version]
 
 
 def finite_number(value, name):
@@ -50,6 +61,12 @@ class FeatureContext:
     offset_mm: float
     conveyor_speed_mm_per_sec: float
     delay_ms: float
+    material_fill: Callable[[], tuple[float, ...]] | None = None
+
+    def fill_values(self):
+        if self.material_fill is None:
+            raise ValueError("STL oder Ausgangspose für das Geometriemodell fehlt.")
+        return self.material_fill()
 
     def __post_init__(self):
         for name, _ in FEATURES[3:]:
@@ -85,7 +102,9 @@ class FeatureContext:
         )
 
 
-def context_for_candidate(analysis, candidate, configuration, parameters):
+def context_for_candidate(
+    analysis, candidate, configuration, parameters, *, source_quaternion=None
+):
     """Use the same rounded offset and selected setup as a campaign."""
     if candidate.mechanics is None:
         raise ValueError("Dem Kandidaten fehlen die analytischen Kippdaten.")
@@ -102,10 +121,15 @@ def context_for_candidate(analysis, candidate, configuration, parameters):
         array["offset_mm"],
         proposal["conveyor_speed_mm_per_sec"],
         array["delay_ms"],
+        partial(
+            material_fills, analysis, source_quaternion, candidate.mount.normal_axis, candidate.turn
+        )
+        if source_quaternion is not None
+        else None,
     )
 
 
-def context_from_snapshot(snapshot, parameters, array_index):
+def context_from_snapshot(snapshot, parameters, array_index, *, target_angle_deg=None):
     raw_config = dict(snapshot["configuration"])
     # These fields affect the pressure formula. An absent value cannot be inferred
     # from the current defaults, which may differ from the recorded setup.
@@ -121,7 +145,10 @@ def context_from_snapshot(snapshot, parameters, array_index):
         "gravity_m_s2",
     ):
         finite_number(raw_config.get(name), name)
-    raw_config["mounts"] = tuple(NozzleMount(**item) for item in raw_config["mounts"])
+    # Mounts are not inputs to the pressure formula. The training archive reader
+    # resolves the band normal independently from recorded mounting evidence.
+    if "mounts" in raw_config:
+        raw_config["mounts"] = tuple(NozzleMount(**item) for item in raw_config["mounts"])
     candidate = snapshot["candidate"]
     mechanics, impact = candidate["mechanics"], candidate["impact"]
     array = parameters["arrays"][array_index - 1]
@@ -132,7 +159,12 @@ def context_from_snapshot(snapshot, parameters, array_index):
         mechanics["delta_h_m"],
         impact["lever_arm_m"],
         impact["area_eff_m2"],
-        abs(candidate["turn"]["signed_angle_deg"]),
+        abs(
+            finite_number(
+                (candidate.get("turn") or {}).get("signed_angle_deg", target_angle_deg),
+                "target_angle_deg",
+            )
+        ),
         array["offset_mm"],
         parameters["conveyor_speed_mm_per_sec"],
         array["delay_ms"],

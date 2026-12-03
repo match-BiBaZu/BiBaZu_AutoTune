@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ..recipes import LIMITS
-from .features import FEATURES, setpoint
+from .features import FEATURE_VERSION, FILL_VERSION, feature_list, setpoint
 
 MAX_POINTS = 10_000
 
@@ -76,10 +76,13 @@ def score_grid(model, context, pressure, duration):
     from threadpoolctl import threadpool_limits
 
     pressures, durations = grid_axes(pressure, duration)
+    version = getattr(model, "feature_version", FEATURE_VERSION)
+    columns = feature_list(version)
+    fills = context.fill_values() if version == FILL_VERSION else ()
     rows = []
     for duration_ms in durations:
         reference = context.analytical_gauge(duration_ms)
-        rows.extend(context.row(value, duration_ms, reference) for value in pressures)
+        rows.extend(context.row(value, duration_ms, reference) + fills for value in pressures)
 
     matrix = np.asarray(rows, dtype=float)
     lower, upper = model.feature_bounds.T
@@ -105,7 +108,7 @@ def score_grid(model, context, pressure, duration):
             row[1],
             row[2],
             {label: float(p) for label, p in zip(model.classes, probability, strict=True)},
-            tuple(name for (name, _), flag in zip(FEATURES, flags, strict=True) if flag),
+            tuple(name for (name, _), flag in zip(columns, flags, strict=True) if flag),
             score,
         )
         for row, probability, flags, score in zip(rows, probabilities, outside, scores, strict=True)

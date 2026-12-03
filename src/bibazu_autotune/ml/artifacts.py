@@ -11,7 +11,7 @@ from uuid import uuid4
 import numpy as np
 
 from .. import model_defaults
-from .features import FEATURE_VERSION, FEATURES
+from .features import FEATURE_VERSION, FEATURES, feature_list
 
 GP_MODEL_KIND = "gp_physics_classifier"
 ORDINAL_GP_MODEL_KIND = "ordinal_gp_physics_classifier"
@@ -81,11 +81,21 @@ def model_approach(metadata):
     return expected
 
 
-def save_model(estimator, metadata, directory=None, *, model_kind=GP_MODEL_KIND):
+def save_model(
+    estimator,
+    metadata,
+    directory=None,
+    *,
+    model_kind=GP_MODEL_KIND,
+    feature_version=FEATURE_VERSION,
+):
     from skops.io import dump
 
     if model_kind not in TRUSTED_TYPES_BY_KIND:
         raise ValueError("Dieses Modell wird von AutoTune nicht unterstützt.")
+    columns = feature_list(feature_version)
+    if getattr(estimator, "n_features_in_", None) != len(columns):
+        raise ValueError("Eingabebreite des Klassifikators passt nicht zum Merkmalsatz.")
     trained_classes = set(estimator.classes_)
     classes = tuple(label for label in FLIP_CLASSES if label in trained_classes)
     if trained_classes != set(classes) or "flipped" not in classes or len(classes) < 2:
@@ -95,7 +105,11 @@ def save_model(estimator, metadata, directory=None, *, model_kind=GP_MODEL_KIND)
     model_id = uuid4().hex
     target = directory / model_id
     # Three-class GP exports also work with readers of the original format.
-    legacy_format = model_kind == GP_MODEL_KIND and classes == FLIP_CLASSES
+    legacy_format = (
+        model_kind == GP_MODEL_KIND
+        and classes == FLIP_CLASSES
+        and feature_version == FEATURE_VERSION
+    )
     metadata = {
         **metadata,
         "schema_version": 1 if legacy_format else SCHEMA_VERSION,
@@ -103,8 +117,8 @@ def save_model(estimator, metadata, directory=None, *, model_kind=GP_MODEL_KIND)
         "model_approach": MODEL_APPROACH_BY_KIND[model_kind],
         "model_id": model_id,
         "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "feature_version": FEATURE_VERSION,
-        "features": FEATURE_SCHEMA,
+        "feature_version": feature_version,
+        "features": [{"name": name, "unit": unit} for name, unit in columns],
         "classes": classes,
         "libraries": library_versions(),
     }
@@ -125,6 +139,10 @@ class FlipModel:
     estimator: object
     metadata: dict
     feature_bounds: np.ndarray
+
+    @property
+    def feature_version(self):
+        return self.metadata["feature_version"]
 
     @property
     def classes(self):
@@ -151,9 +169,9 @@ def load_model(directory):
     if schema_version == 1 and model_kind != GP_MODEL_KIND:
         raise ValueError("Unbekanntes Modellformat.")
     metadata["model_approach"] = model_approach(metadata)
-    if (
-        metadata.get("feature_version") != FEATURE_VERSION
-        or metadata.get("features") != FEATURE_SCHEMA
+    columns = feature_list(metadata.get("feature_version"))
+    if (schema_version == 1 and metadata["feature_version"] != FEATURE_VERSION) or (
+        metadata.get("features") != [{"name": name, "unit": unit} for name, unit in columns]
     ):
         raise ValueError("Das Modell verwendet einen anderen Merkmalsatz. Bitte erneut trainieren.")
     if metadata.get("libraries") != library_versions():
@@ -172,7 +190,7 @@ def load_model(directory):
         raise ValueError("Ungültige Flipklassen in der Modelldatei.")
     bounds = np.asarray(metadata.get("feature_bounds"), dtype=float)
     if (
-        bounds.shape != (len(FEATURES), 2)
+        bounds.shape != (len(columns), 2)
         or not np.isfinite(bounds).all()
         or (bounds[:, 0] > bounds[:, 1]).any()
         or not isinstance(metadata.get("part_groups"), list)
@@ -188,7 +206,7 @@ def load_model(directory):
     if (
         not _matches_model_kind(estimator, model_kind)
         or set(getattr(estimator, "classes_", ())) != set(classes)
-        or getattr(estimator, "n_features_in_", None) != len(FEATURES)
+        or getattr(estimator, "n_features_in_", None) != len(columns)
     ):
         raise ValueError("Der geladene Klassifikator passt nicht zum Flipmodell.")
     return FlipModel(estimator, metadata, bounds)

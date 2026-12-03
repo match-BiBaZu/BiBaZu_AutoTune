@@ -539,6 +539,7 @@ class MainWindow(QMainWindow):
                 candidate,
                 settings.model_panel.configuration(),
                 parameters,
+                source_quaternion=settings.context.get("source_quaternion_xyzw"),
             )
         except ValueError as exc:
             self.autotune_status.setText(f"ML-Empfehlung nicht verfügbar: {exc}")
