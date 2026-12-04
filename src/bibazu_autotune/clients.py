@@ -115,6 +115,8 @@ class VisionClient(Client):
         storage_profile=None,
         output_directory=None,
         presence_confirm_seconds=None,
+        buffer_following=False,
+        previous_trial_id=None,
     ):
         return self.request(
             "POST",
@@ -135,6 +137,8 @@ class VisionClient(Client):
                     if storage_profile is not None
                     else {}
                 ),
+                **({"buffer_following": True} if buffer_following else {}),
+                **({"previous_trial_id": previous_trial_id} if previous_trial_id else {}),
             },
         )
 
