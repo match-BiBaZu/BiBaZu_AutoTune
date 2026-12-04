@@ -918,7 +918,7 @@ class AnalyticalModel:
         self.offset = offset or AutomaticOffsetEstimator()
         self.pressure = pressure or AnalyticalPressureModel()
 
-    def evaluate(self, analysis, context, parameters, config, *, calculate=True):
+    def evaluate(self, analysis, context, parameters, config, *, calculate=True, setup_only=False):
         """For each matching mount: mechanics → jet placement → pressure proposal."""
         config.validate()
         turn = resolve_turn(context, config)
@@ -951,6 +951,20 @@ class AnalyticalModel:
                     body = orient_body(analysis, context)
                 mechanics = tipping_mechanics(body, turn, mount, config)
                 impact = self.offset.estimate(body, turn, mount, mechanics, config)
+                setup = dict(
+                    mount=mount,
+                    turn=turn,
+                    pulse_ms=pulse_ms,
+                    mechanics=mechanics,
+                    impact=impact,
+                    center_m=_vector(body.center),
+                    inertia_cm_kg_m2=_tensor(body.inertia),
+                )
+                if setup_only:
+                    results.append(
+                        CandidateResult(status="ready", message="Aufbau bereit", **setup)
+                    )
+                    continue
                 pressure = self.pressure.predict(body, mechanics, impact, pulse_ms, config)
                 sps_pressure = None
                 warnings = pressure.warnings
@@ -964,21 +978,15 @@ class AnalyticalModel:
                     warnings += (str(exc),)
                 results.append(
                     CandidateResult(
-                        mount=mount,
-                        turn=turn,
-                        pulse_ms=pulse_ms,
                         status="blocked"
                         if sps_pressure is None
                         else "outside_model"
                         if warnings
                         else "ready",
                         message="; ".join(warnings) or "Berechnet innerhalb des Modellbereichs",
-                        mechanics=mechanics,
-                        impact=impact,
                         pressure=pressure,
                         sps_pressure=sps_pressure,
-                        center_m=_vector(body.center),
-                        inertia_cm_kg_m2=_tensor(body.inertia),
+                        **setup,
                     )
                 )
             except ValueError as exc:

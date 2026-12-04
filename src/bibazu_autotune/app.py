@@ -34,7 +34,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from .candidate_transfer import candidate_parameters, check_candidate, check_candidate_setup
+from .candidate_transfer import candidate_parameters, check_candidate
 from .clients import PressureClient
 from .engine import atomic_json
 from .model_results import CalculationResultsWidget
@@ -336,6 +336,8 @@ class MainWindow(QMainWindow):
         layout.addLayout(statuses)
         self.autotune_results = CalculationResultsWidget()
         actions = QHBoxLayout()
+        self.ml_button = self.button(actions, "ML-Empfehlung …", self.open_ml_recommendation)
+        self.ml_button.setToolTip("Druck und Impulsdauer offline schätzen.")
         self.calculate_button = self.button(
             actions, "Berechnung durchführen", self.calculate_autotune
         )
@@ -346,7 +348,6 @@ class MainWindow(QMainWindow):
             "Ausgewählten SPS-Sollwert und Offset in den Editor übernehmen. "
             "Bei SPS-Verbindung erfolgt die bestehende Live-Übertragung."
         )
-        self.ml_button = self.button(actions, "ML-Empfehlung …", self.open_ml_recommendation)
         self.autotune_status = QLabel()
         self.autotune_status.setWordWrap(True)
         self.autotune_results.layout().insertLayout(0, actions)
@@ -488,25 +489,17 @@ class MainWindow(QMainWindow):
     def update_autotune_controls(self, *_):
         editable = self.state in {"disconnected", "ready"} and not self.file_dialog_open
         settings = self.autotune_settings
-        preview = settings.preview_result
         self.calculate_button.setEnabled(
-            bool(
-                editable
-                and not settings.calculation_running
-                and preview is not None
-                and not preview.missing
-                and any(c.status == "pending" for c in preview.candidates)
-            )
+            editable and not settings.calculation_running and self.has_calculable_setup()
+        )
+        self.ml_button.setEnabled(
+            not self.file_dialog_open
+            and not self.closing
+            and not self.parameter_error
+            and self.has_calculable_setup()
         )
         candidate = self.autotune_results.selected_candidate()
         available = self.current_calculated_candidate(candidate)
-        recommendable = available and candidate.mechanics is not None
-        if recommendable:
-            try:
-                check_candidate_setup(candidate)
-            except ValueError:
-                recommendable = False
-        self.ml_button.setEnabled(bool(recommendable))
         available = available and not self.parameters_locked
         if available:
             try:
@@ -514,6 +507,14 @@ class MainWindow(QMainWindow):
             except ValueError:
                 available = False
         self.import_button.setEnabled(bool(available))
+
+    def has_calculable_setup(self):
+        preview = self.autotune_settings.preview_result
+        return (
+            preview is not None
+            and not preview.missing
+            and any(candidate.status == "pending" for candidate in preview.candidates)
+        )
 
     def current_calculated_candidate(self, candidate):
         result = self.autotune_settings.model_result
@@ -525,36 +526,31 @@ class MainWindow(QMainWindow):
         )
 
     def open_ml_recommendation(self):
-        from .ml.features import context_for_candidate
         from .ml.recommendation import RecommendationDialog
 
+        if not self.ml_button.isEnabled() or self.ml_dialog is not None:
+            return
         candidate = self.autotune_results.selected_candidate()
         settings = self.autotune_settings
-        if not self.current_calculated_candidate(candidate) or settings.analysis is None:
-            return
         try:
             parameters = self.editor.parameters()
-            context = context_for_candidate(
-                settings.analysis,
-                candidate,
-                settings.model_panel.configuration(),
-                parameters,
-                source_quaternion=settings.context.get("source_quaternion_xyzw"),
-            )
+            configuration = settings.model_panel.configuration()
         except ValueError as exc:
             self.autotune_status.setText(f"ML-Empfehlung nicht verfügbar: {exc}")
             return
-        setup = (
-            f"{settings.analysis.path.stem} · Array {candidate.mount.array_index} · "
-            f"{candidate.nozzle_label} · Offset {context.offset_mm:g} mm · "
-            f"Band {context.conveyor_speed_mm_per_sec:g} mm/s · Verzögerung {context.delay_ms:g} ms"
-        )
-        dialog = RecommendationDialog(context, settings.analysis.sha256, setup, self)
+        analysis = settings.analysis
+        dialog = RecommendationDialog(None, analysis.sha256, analysis.path.stem, self)
         settings.inputs_changed.connect(dialog.invalidate_setup)
-        self.autotune_results.selection_changed.connect(dialog.invalidate_setup)
         self.editor.parameters_changed.connect(dialog.invalidate_setup)
         self.ml_dialog = dialog
         try:
+            dialog.prepare_workpiece(
+                analysis,
+                copy.deepcopy(settings.context),
+                parameters,
+                configuration,
+                candidate.key if candidate is not None else None,
+            )
             dialog.exec()
         finally:
             self.ml_dialog = None

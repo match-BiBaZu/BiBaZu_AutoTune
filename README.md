@@ -39,10 +39,12 @@ Der Ablauf, die Kameraeinrichtung und das portable Datenformat stehen unter
 
 ### ML-Empfehlung
 
-Nach dem Training in **BiBaZu AutoTune Training** ein Bauteil und die
-Pose-zu-Pose-Transition in AutoTune wählen. Anschließend **Berechnung durchführen**,
-eine Zeile für Array und Düsen auswählen und **ML-Empfehlung …** öffnen.
-Modell und Druck-/Impulsraster einstellen und **Raster bewerten** wählen.
+Nach dem Training in **BiBaZu AutoTune Training** ein Bauteil und seine Ausgangs-
+und Zielpose in AutoTune wählen. Auf der Hauptseite direkt **ML-Empfehlung …**
+öffnen. AutoTune ermittelt offline die geeigneten Aufbauten aus Array, Düsen
+und Offset. Im Dialog den Aufbau, die geplante Bandgeschwindigkeit, das Modell
+und das Druck-/Impulsraster einstellen. **Raster bewerten** berechnet auch den
+analytischen Überdruck, den das Modell für die jeweilige Impulsdauer benötigt.
 Im **Diagramm** zeigt die Heatmap die geschätzte Wahrscheinlichkeit je
 Kombination. Die Klassen lassen sich umschalten. Eine Umrandung markiert die
 Empfehlung, die Schraffur weist auf Extrapolation hin. Ein Klick zeigt die
@@ -55,9 +57,13 @@ Das geladene Modell bestimmt den Merkmalsatz. `physics-v1` verwendet zwölf Eing
 Drehsinn und `Q = H × L`. In Namen wie `fill_h1_q0_l1` steht 0 für die untere
 Koordinatenhälfte und 1 für die obere. Die Füllgrade gelten für das gesamte
 Druck-/Impulsraster. Die Tooltips nennen jede Zelle außerhalb ihrer Trainingsspanne.
-Der Vorschlag zeigt das Paar mit der höchsten Wahrscheinlichkeit für
-`flipped`, die verfügbaren Klassenwahrscheinlichkeiten und den analytischen
-Überdruck als Referenz. Die Suche ändert keine Editor- oder SPS-Parameter.
+Der Vorschlag zeigt das Paar mit dem höchsten Score. Die geschätzte
+Wahrscheinlichkeit für `flipped` am Rasterpunkt zählt zu 90 %, ihr Mittelwert
+an den benachbarten Punkten einschließlich der Diagonalen zu 8 %. Niedrigerer
+Druck und kürzere Impulsdauer gehen mit je 1 % Gewicht ein. Den Score zeigen
+die **Score-Map** und die Tabelle. Die verfügbaren Klassenwahrscheinlichkeiten
+und der analytische Überdruck sind ebenfalls ablesbar. Die Suche ändert keine
+Editor- oder SPS-Parameter.
 Bei zwei trainierten Klassen beziehen sich die Wahrscheinlichkeiten auf diese
 beiden Klassen. In der Spalte der fehlenden Klasse steht ein Strich.
 

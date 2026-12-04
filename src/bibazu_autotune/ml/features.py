@@ -7,8 +7,8 @@ from types import SimpleNamespace
 from typing import Callable
 
 from ..analytical_model import AnalyticalPressureModel, ModelConfiguration, NozzleMount
-from ..candidate_transfer import candidate_setup_parameters
-from ..recipes import LIMITS
+from ..candidate_transfer import candidate_setup_offset
+from ..recipes import LIMITS, validate_parameters
 from .material_fill import FILL_FEATURES, material_fills
 
 FEATURE_VERSION = "physics-v1"
@@ -108,8 +108,9 @@ def context_for_candidate(
     """Use the same rounded offset and selected setup as a campaign."""
     if candidate.mechanics is None:
         raise ValueError("Dem Kandidaten fehlen die analytischen Kippdaten.")
-    proposal = candidate_setup_parameters(parameters, candidate)
-    array = proposal["arrays"][candidate.mount.array_index - 1]
+    offset = candidate_setup_offset(candidate)
+    parameters = validate_parameters(parameters)
+    array = parameters["arrays"][candidate.mount.array_index - 1]
     return FeatureContext(
         configuration,
         analysis.material.mass_kg,
@@ -118,8 +119,8 @@ def context_for_candidate(
         candidate.impact.lever_arm_m,
         candidate.impact.area_eff_m2,
         abs(candidate.turn.signed_angle_deg),
-        array["offset_mm"],
-        proposal["conveyor_speed_mm_per_sec"],
+        offset,
+        parameters["conveyor_speed_mm_per_sec"],
         array["delay_ms"],
         partial(
             material_fills, analysis, source_quaternion, candidate.mount.normal_axis, candidate.turn

@@ -6,11 +6,12 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
 from test_gui import offline_window as offline_window
 from test_model_gui import prepare
 
+from bibazu_autotune.analytical_model import AnalyticalPressureModel
 from bibazu_autotune.ml.artifacts import FLIP_CLASSES, GP_MODEL_KIND, ORDINAL_GP_MODEL_KIND
 from bibazu_autotune.ml.features import FEATURES, context_for_candidate, context_from_snapshot
 from bibazu_autotune.ml.grid_heatmap import heatmap_color
@@ -170,8 +171,10 @@ def test_actual_autotune_candidate_and_archived_snapshot_share_features(
 
     opened = []
 
-    def close_dialog():
-        dialog = window.ml_dialog
+    def close_dialog(dialog):
+        wait(lambda: dialog.worker is None)
+        assert dialog.context.offset_mm == live.offset_mm
+        assert dialog.belt_speed.value() == live.conveyor_speed_mm_per_sec
         opened.append(
             (
                 dialog.status.text(),
@@ -179,11 +182,11 @@ def test_actual_autotune_candidate_and_archived_snapshot_share_features(
                 [widget.value() for widget in dialog.duration],
             )
         )
-        window.ml_dialog.reject()
+        return dialog.result()
 
     monkeypatch.setattr("bibazu_autotune.ml.recommendation.model_directory", lambda: tmp_path)
-    QTimer.singleShot(0, close_dialog)
-    window.ml_button.click()
+    monkeypatch.setattr(RecommendationDialog, "exec", close_dialog)
+    window.open_ml_recommendation()
     status, pressure, duration = opened[0]
     assert "kein trainiertes Modell" in status
     assert pressure == [1000, 6000, 100]
@@ -191,6 +194,67 @@ def test_actual_autotune_candidate_and_archived_snapshot_share_features(
     pressures, durations = grid_axes(GridRange(*pressure), GridRange(*duration))
     assert len(pressures) * len(durations) == 459
     assert window.editor.parameters() == parameters
+    assert not services.calls and not errors
+
+
+def test_ml_recommendation_from_poses_without_calculation_or_plc(
+    offline_window, tmp_path, monkeypatch
+):
+    pytest.importorskip("threadpoolctl")
+    window, services, errors, wait = offline_window
+    assert not window.ml_button.isEnabled()
+    settings, _ = prepare(window, wait, tmp_path)
+    before = window.editor.parameters()
+    assert before["conveyor_speed_mm_per_sec"] == 0
+    assert window.ml_button.isEnabled()
+    assert not window.import_button.isEnabled()
+
+    reference_durations, speeds = [], []
+    predict = AnalyticalPressureModel.predict
+
+    def track_reference(self, body, mechanics, impact, pulse_ms, config):
+        reference_durations.append(pulse_ms)
+        return predict(self, body, mechanics, impact, pulse_ms, config)
+
+    def probabilities(features):
+        speeds.extend(features[:, -2])
+        return np.tile([0.25, 0.75], (len(features), 1))
+
+    model = SimpleNamespace(
+        classes=("not_flipped", "flipped"),
+        feature_bounds=np.tile([0, 1e9], (len(FEATURES), 1)),
+        probabilities=probabilities,
+        metadata={"part_groups": [], "validation": {"status": "validated"}},
+    )
+    write_model(tmp_path / "model", GP_MODEL_KIND)
+    monkeypatch.setattr(AnalyticalPressureModel, "predict", track_reference)
+    monkeypatch.setattr("bibazu_autotune.ml.recommendation.model_directory", lambda: tmp_path)
+    monkeypatch.setattr("bibazu_autotune.ml.recommendation.load_model", lambda _: model)
+
+    def evaluate(dialog):
+        wait(lambda: dialog.worker is None)
+        assert dialog.setup_picker.count() > 0
+        assert not reference_durations
+        assert not dialog.search.isEnabled()
+        assert "Geplante Bandgeschwindigkeit" in dialog.status.text()
+        dialog.belt_speed.setValue(35)
+        dialog.pressure[1].setValue(dialog.pressure[0].value())
+        dialog.duration[1].setValue(dialog.duration[0].value())
+        dialog.search.click()
+        wait(lambda: dialog.worker is None)
+        assert dialog.grid.rowCount() == 1
+        assert "Vorschlag" in dialog.status.text()
+        dialog.belt_speed.setValue(40)
+        assert dialog.grid.rowCount() == 0
+        return dialog.result()
+
+    monkeypatch.setattr(RecommendationDialog, "exec", evaluate)
+    window.open_ml_recommendation()
+    assert speeds == [35]
+    assert reference_durations == [20]
+    assert settings.model_result is None
+    assert window.state == "disconnected"
+    assert window.editor.parameters() == before
     assert not services.calls and not errors
 
 

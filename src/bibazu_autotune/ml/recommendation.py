@@ -1,11 +1,14 @@
 """Display model probabilities and rank setpoints for a fixed setup."""
 
+from dataclasses import replace
+
 from PyQt6.QtCore import QAbstractTableModel, Qt, QThread
 from PyQt6.QtGui import QBrush, QColor
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
     QDialog,
+    QDoubleSpinBox,
     QFormLayout,
     QHBoxLayout,
     QLabel,
@@ -17,8 +20,10 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..analytical_model import AnalyticalModel
 from ..recipes import LIMITS
 from .artifacts import FLIP_CLASSES, load_model, model_directory
+from .features import context_for_candidate
 from .grid_heatmap import CLASS_LABELS, GridHeatmap, legend_swatch, point_summary
 from .model_catalog import ModelPicker, read_catalog
 from .search import GridRange, grid_axes, score_grid
@@ -85,6 +90,45 @@ class GridTable(QAbstractTableModel):
         return None
 
 
+class SetupWorker(QThread):
+    def __init__(self, analysis, pose, parameters, configuration, parent):
+        super().__init__(parent)
+        self.analysis = analysis
+        self.pose = pose
+        self.parameters = parameters
+        self.configuration = configuration
+        self.options = []
+        self.error = ""
+
+    def run(self):
+        try:
+            candidates = AnalyticalModel().evaluate(
+                self.analysis, self.pose, self.parameters, self.configuration, setup_only=True
+            )
+            failures = []
+            for candidate in candidates:
+                label = f"Array {candidate.mount.array_index} · {candidate.nozzle_label}"
+                try:
+                    if candidate.status == "blocked":
+                        raise ValueError(candidate.message)
+                    context = context_for_candidate(
+                        self.analysis,
+                        candidate,
+                        self.configuration,
+                        self.parameters,
+                        source_quaternion=self.pose["source_quaternion_xyzw"],
+                    )
+                except ValueError as exc:
+                    failures.append(f"{label} · {exc}")
+                    continue
+                label += f" · Offset {context.offset_mm:g} mm · Verzögerung {context.delay_ms:g} ms"
+                self.options.append((candidate.key, label, context))
+            if not self.options:
+                self.error = "Kein geeigneter Aufbau gefunden.\n" + "\n".join(failures)
+        except Exception as exc:
+            self.error = str(exc) or type(exc).__name__
+
+
 class SearchWorker(QThread):
     def __init__(self, path, context, pressure, duration, parent):
         super().__init__(parent)
@@ -122,6 +166,8 @@ class RecommendationDialog(QDialog):
         self.part_hash = part_hash
         self.worker = None
         self.setup_current = True
+        self.setup_picker = self.belt_speed = None
+        self.setup_error = ""
         self.catalog = []
         self.selected_model = None
         layout = QVBoxLayout(self)
@@ -129,6 +175,7 @@ class RecommendationDialog(QDialog):
         setup_label.setWordWrap(True)
         layout.addWidget(setup_label)
         form = QFormLayout()
+        self.form = form
         catalog = QHBoxLayout()
         self.model_summary = QLabel()
         self.model_summary.setTextFormat(Qt.TextFormat.PlainText)
@@ -184,6 +231,43 @@ class RecommendationDialog(QDialog):
         self.score_map.point_selected.connect(self.select_row)
         self.table.selectionModel().currentRowChanged.connect(self.show_selected_point)
         self.refresh_models()
+
+    def prepare_workpiece(self, analysis, pose, parameters, configuration, preferred_key):
+        self.setup_picker = QComboBox()
+        self.setup_picker.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.belt_speed = QDoubleSpinBox()
+        self.belt_speed.setRange(0, 200)
+        self.belt_speed.setDecimals(1)
+        self.belt_speed.setSuffix(" mm/s")
+        self.belt_speed.setValue(parameters["conveyor_speed_mm_per_sec"])
+        self.form.insertRow(0, "Aufbau", self.setup_picker)
+        self.form.insertRow(1, "Geplante Bandgeschwindigkeit", self.belt_speed)
+        self.setup_picker.currentIndexChanged.connect(self.select_setup)
+        self.belt_speed.valueChanged.connect(self.invalidate)
+        self.worker = SetupWorker(analysis, pose, parameters, configuration, self)
+        self.worker.finished.connect(lambda: self.show_setups(preferred_key))
+        self.status.setText("Ermittle geeignete Arrays, Düsen und Offset …")
+        self.update_controls()
+        self.worker.start()
+
+    def show_setups(self, preferred_key):
+        worker, self.worker = self.worker, None
+        worker.deleteLater()
+        if self.setup_current:
+            self.setup_error = worker.error
+            self.setup_picker.blockSignals(True)
+            selected = 0
+            for index, (key, label, context) in enumerate(worker.options):
+                self.setup_picker.addItem(label, context)
+                if key == preferred_key:
+                    selected = index
+            self.setup_picker.setCurrentIndex(selected if worker.options else -1)
+            self.setup_picker.blockSignals(False)
+        self.select_setup()
+
+    def select_setup(self, *_):
+        self.context = self.setup_picker.currentData()
+        self.invalidate()
 
     def add_map_tab(self, title, heatmap, probability=None):
         chart = QWidget()
@@ -262,8 +346,12 @@ class RecommendationDialog(QDialog):
         self.update_controls()
         if not self.setup_current:
             self.status.setText("Aufbau geändert. ML-Empfehlung erneut öffnen.")
+        elif self.setup_error:
+            self.status.setText(self.setup_error)
         elif self.selected_model is None:
             self.status.setText("Im Modellordner ist noch kein trainiertes Modell verfügbar.")
+        elif self.belt_speed is not None and self.belt_speed.value() == 0:
+            self.status.setText("Geplante Bandgeschwindigkeit größer als 0 mm/s eingeben.")
         else:
             self.status.setText("")
 
@@ -272,7 +360,13 @@ class RecommendationDialog(QDialog):
         for widget in (self.reload, *self.pressure, *self.duration):
             widget.setEnabled(editable)
         self.pick_model.setEnabled(editable and bool(self.catalog))
-        self.search.setEnabled(editable and self.selected_model is not None)
+        has_speed = self.belt_speed is None or self.belt_speed.value() > 0
+        if self.setup_picker is not None:
+            self.setup_picker.setEnabled(editable and self.setup_picker.count() > 1)
+            self.belt_speed.setEnabled(editable and self.context is not None)
+        self.search.setEnabled(
+            editable and self.context is not None and self.selected_model is not None and has_speed
+        )
 
     def start_search(self):
         if not self.search.isEnabled():
@@ -286,7 +380,10 @@ class RecommendationDialog(QDialog):
             self.status.setText(str(exc))
             return
         self.status.setText(f"Bewerte {len(pressures) * len(durations)} Parameterpaare …")
-        self.worker = SearchWorker(self.selected_model.path, self.context, pressure, duration, self)
+        context = self.context
+        if self.belt_speed is not None:
+            context = replace(context, conveyor_speed_mm_per_sec=self.belt_speed.value())
+        self.worker = SearchWorker(self.selected_model.path, context, pressure, duration, self)
         self.worker.finished.connect(self.show_result)
         self.update_controls()
         self.worker.start()
