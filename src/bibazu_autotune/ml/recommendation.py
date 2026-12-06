@@ -86,7 +86,7 @@ class GridTable(QAbstractTableModel):
                 str(point.pressure_mbar),
                 str(point.pulse_duration_ms),
                 f"{point.selection_score:.4f}",
-                f"{point.analytical_mbar:.2f}",
+                f"{point.analytical_mbar:.2f}" if point.analytical_mbar is not None else "—",
                 *(
                     f"{point.probabilities[label]:.1%}" if label in point.probabilities else "—"
                     for label in FLIP_CLASSES
@@ -420,11 +420,13 @@ class RecommendationDialog(QDialog):
             details.append("Bauteil war nicht in den Trainingsdaten")
         if metadata["validation"].get("status") != "validated":
             details.append("An neuen Bauteilen ungeprüft")
-        self.status.setText(
-            f"Vorschlag {best.pressure_mbar} mbar SPS / {best.pulse_duration_ms} ms "
-            f"· Score {best.selection_score:.4f} "
-            f"· analytisch {best.analytical_mbar:.2f} mbar Überdruck\n" + " · ".join(details)
+        summary = (
+            f"Vorschlag {best.pressure_mbar} mbar SPS / {best.pulse_duration_ms} ms"
+            f" · Score {best.selection_score:.4f}"
         )
+        if best.analytical_mbar is not None:
+            summary += f" · analytisch {best.analytical_mbar:.2f} mbar Überdruck"
+        self.status.setText(summary + "\n" + " · ".join(details))
 
     def show_points(self, rows):
         self.grid.show_points(rows)

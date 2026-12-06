@@ -9,6 +9,7 @@ from .features import (
     BASE_VERSION_BY_RESIDUAL,
     FEATURE_VERSION,
     FILL_VERSION,
+    NO_ANALYTICAL_PRESSURE_VERSION,
     feature_list,
     setpoint,
 )
@@ -36,7 +37,7 @@ class GridRange:
 class GridPoint:
     pressure_mbar: int
     pulse_duration_ms: int
-    analytical_mbar: float
+    analytical_mbar: float | None
     probabilities: dict[str, float]
     outside_features: tuple[str, ...]
     selection_score: float
@@ -89,8 +90,13 @@ def score_grid(model, context, pressure, duration):
     base_version = BASE_VERSION_BY_RESIDUAL.get(version, version)
     fills = context.fill_values() if base_version == FILL_VERSION else ()
     rows = []
+    analytical_by_duration = {}
     for duration_ms in durations:
+        if version == NO_ANALYTICAL_PRESSURE_VERSION:
+            rows.extend(context.row_without_analytical_pressure(p, duration_ms) for p in pressures)
+            continue
         reference = context.analytical_gauge(duration_ms)
+        analytical_by_duration[duration_ms] = reference
         extra = fills + ((context.reference_sps_mbar(reference),) if residual else ())
         rows.extend(context.row(value, duration_ms, reference) + extra for value in pressures)
 
@@ -116,7 +122,7 @@ def score_grid(model, context, pressure, duration):
         GridPoint(
             row[0],
             row[1],
-            row[2],
+            analytical_by_duration.get(row[1]),
             {label: float(p) for label, p in zip(model.classes, probability, strict=True)},
             tuple(name for (name, _), flag in zip(columns, flags, strict=True) if flag),
             score,

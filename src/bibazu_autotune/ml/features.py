@@ -13,10 +13,11 @@ from ..recipes import LIMITS, validate_parameters
 from .material_fill import FILL_FEATURES, material_fills
 
 FEATURE_VERSION = "physics-v1"
-FEATURES = (
+_SETPOINT_FEATURES = (
     ("pressure_mbar", "mbar SPS"),
     ("pulse_duration_ms", "ms"),
-    ("analytical_gauge_mbar", "mbar Überdruck"),
+)
+_CONTEXT_FEATURES = (
     ("mass_kg", "kg"),
     ("inertia_axis_kg_m2", "kg m²"),
     ("delta_h_m", "m"),
@@ -27,6 +28,8 @@ FEATURES = (
     ("conveyor_speed_mm_per_sec", "mm/s"),
     ("delay_ms", "ms"),
 )
+FEATURES = _SETPOINT_FEATURES + (("analytical_gauge_mbar", "mbar Überdruck"),) + _CONTEXT_FEATURES
+NO_ANALYTICAL_PRESSURE_VERSION = "physics-no-analytical-pressure-v1"
 FILL_VERSION = "physics-fill-2x2x2-v1"
 RESIDUAL_VERSION = "residual-v1"
 RESIDUAL_FILL_VERSION = "residual-fill-2x2x2-v1"
@@ -38,17 +41,21 @@ RESIDUAL_VERSION_BY_BASE = {
 BASE_VERSION_BY_RESIDUAL = {version: base for base, version in RESIDUAL_VERSION_BY_BASE.items()}
 FEATURES_BY_VERSION = {
     FEATURE_VERSION: FEATURES,
+    NO_ANALYTICAL_PRESSURE_VERSION: _SETPOINT_FEATURES + _CONTEXT_FEATURES,
     FILL_VERSION: FEATURES + FILL_FEATURES,
     RESIDUAL_VERSION: FEATURES + (RESIDUAL_REFERENCE,),
     RESIDUAL_FILL_VERSION: FEATURES + FILL_FEATURES + (RESIDUAL_REFERENCE,),
 }
-TARGET_ANGLE_COLUMN = tuple(name for name, _ in FEATURES).index("target_angle_deg")
 
 
 def feature_list(version):
     if not isinstance(version, str) or version not in FEATURES_BY_VERSION:
         raise ValueError("Das Modell verwendet einen anderen Merkmalsatz.")
     return FEATURES_BY_VERSION[version]
+
+
+def target_angle_column(version):
+    return tuple(name for name, _ in feature_list(version)).index("target_angle_deg")
 
 
 def finite_number(value, name):
@@ -66,7 +73,7 @@ def setpoint(value, name):
 
 @dataclass(frozen=True)
 class FeatureContext:
-    configuration: ModelConfiguration
+    configuration: ModelConfiguration | None
     mass_kg: float
     inertia_axis_kg_m2: float
     delta_h_m: float
@@ -84,8 +91,13 @@ class FeatureContext:
         return self.material_fill()
 
     def __post_init__(self):
-        for name, _ in FEATURES[3:]:
+        for name, _ in _CONTEXT_FEATURES:
             finite_number(getattr(self, name), name)
+
+    def _pressure_configuration(self):
+        if self.configuration is None:
+            raise ValueError("Konfiguration für die analytische Druckberechnung fehlt.")
+        return self.configuration
 
     def analytical_gauge(self, duration_ms):
         """Re-evaluate the reference for this pulse using the common pressure model."""
@@ -102,26 +114,37 @@ class FeatureContext:
                     offset_m=self.offset_mm / 1000,
                 ),
                 setpoint(duration_ms, "pulse_duration_ms"),
-                self.configuration,
+                self._pressure_configuration(),
             )
             .gauge_pa
             / 100
         )
 
-    def row(self, pressure_mbar, duration_ms, analytical_gauge_mbar):
+    def row_without_analytical_pressure(self, pressure_mbar, duration_ms):
         return (
             setpoint(pressure_mbar, "pressure_mbar"),
             setpoint(duration_ms, "pulse_duration_ms"),
+            *(getattr(self, name) for name, _ in _CONTEXT_FEATURES),
+        )
+
+    def row(self, pressure_mbar, duration_ms, analytical_gauge_mbar):
+        pressure, duration, *setup = self.row_without_analytical_pressure(
+            pressure_mbar, duration_ms
+        )
+        return (
+            pressure,
+            duration,
             finite_number(analytical_gauge_mbar, "analytical_gauge_mbar"),
-            *(getattr(self, name) for name, _ in FEATURES[3:]),
+            *setup,
         )
 
     def reference_sps_mbar(self, analytical_gauge_mbar):
+        configuration = self._pressure_configuration()
         return (
             scale_pressure(
                 analytical_gauge_mbar * 100,
-                self.configuration.pressure_scale_a,
-                self.configuration.pressure_scale_b_pa,
+                configuration.pressure_scale_a,
+                configuration.pressure_scale_b_pa,
             ).gauge_pa
             / 100
         )
@@ -155,7 +178,7 @@ def context_for_candidate(
     )
 
 
-def context_from_snapshot(snapshot, parameters, array_index, *, target_angle_deg=None):
+def _snapshot_configuration(snapshot):
     raw_config = dict(snapshot["configuration"])
     # These fields affect the pressure formula. An absent value cannot be inferred
     # from the current defaults, which may differ from the recorded setup.
@@ -175,11 +198,20 @@ def context_from_snapshot(snapshot, parameters, array_index, *, target_angle_deg
     # resolves the band normal independently from recorded mounting evidence.
     if "mounts" in raw_config:
         raw_config["mounts"] = tuple(NozzleMount(**item) for item in raw_config["mounts"])
+    return ModelConfiguration(**raw_config)
+
+
+def context_from_snapshot(
+    snapshot, parameters, array_index, *, target_angle_deg=None, feature_version=FEATURE_VERSION
+):
+    configuration = None
+    if feature_version != NO_ANALYTICAL_PRESSURE_VERSION:
+        configuration = _snapshot_configuration(snapshot)
     candidate = snapshot["candidate"]
     mechanics, impact = candidate["mechanics"], candidate["impact"]
     array = parameters["arrays"][array_index - 1]
     return FeatureContext(
-        ModelConfiguration(**raw_config),
+        configuration,
         snapshot["material"]["mass_kg"],
         mechanics["inertia_axis_kg_m2"],
         mechanics["delta_h_m"],

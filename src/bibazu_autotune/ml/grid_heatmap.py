@@ -41,7 +41,11 @@ def point_summary(point, separator=" · "):
             f"{point.pressure_mbar} mbar SPS / {point.pulse_duration_ms} ms",
             f"Score {point.selection_score:.4f}",
             *(f"{CLASS_LABELS[label]} {value:.1%}" for label, value in point.probabilities.items()),
-            f"Analytisch {point.analytical_mbar:.2f} mbar",
+            *(
+                [f"Analytisch {point.analytical_mbar:.2f} mbar"]
+                if point.analytical_mbar is not None
+                else []
+            ),
             *(
                 [f"Referenz erste Kippkante {point.reference_sps_mbar:.2f} mbar SPS"]
                 if point.reference_sps_mbar is not None
