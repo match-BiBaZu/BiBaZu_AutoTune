@@ -18,6 +18,8 @@ ORDINAL_GP_MODEL_KIND = "ordinal_gp_physics_classifier"
 RANDOM_FOREST_MODEL_KIND = "random_forest_classifier"
 MLP_MODEL_KIND = "mlp_classifier"
 DEEP_MLP_MODEL_KIND = "deep_mlp_classifier"
+FOUR_LAYER_MLP_MODEL_KIND = "four_layer_mlp_classifier"
+ORDINAL_MLP_MODEL_KIND = "ordinal_mlp_classifier"
 PHYSICS_INFORMED_FEATURES = "physics_informed_features"
 PHYSICS_INFORMED_FEATURES_LABEL = "Physics-Informed Features"
 FLIP_MODEL_LABELS = {
@@ -26,6 +28,8 @@ FLIP_MODEL_LABELS = {
     RANDOM_FOREST_MODEL_KIND: "Random Forest",
     MLP_MODEL_KIND: "Neuronales Netzwerk (MLP)",
     DEEP_MLP_MODEL_KIND: "Neuronales Netzwerk (MLP, 2 Schichten)",
+    FOUR_LAYER_MLP_MODEL_KIND: "Neuronales Netzwerk (MLP, 4 Schichten)",
+    ORDINAL_MLP_MODEL_KIND: "Neuronales Netzwerk (Ordinales MLP)",
 }
 MODEL_APPROACH_BY_KIND = {
     GP_MODEL_KIND: PHYSICS_INFORMED_FEATURES,
@@ -33,6 +37,8 @@ MODEL_APPROACH_BY_KIND = {
     RANDOM_FOREST_MODEL_KIND: PHYSICS_INFORMED_FEATURES,
     MLP_MODEL_KIND: PHYSICS_INFORMED_FEATURES,
     DEEP_MLP_MODEL_KIND: PHYSICS_INFORMED_FEATURES,
+    FOUR_LAYER_MLP_MODEL_KIND: PHYSICS_INFORMED_FEATURES,
+    ORDINAL_MLP_MODEL_KIND: PHYSICS_INFORMED_FEATURES,
 }
 MODEL_APPROACH_LABELS = {PHYSICS_INFORMED_FEATURES: PHYSICS_INFORMED_FEATURES_LABEL}
 FLIP_CLASSES = ("not_flipped", "flipped", "overflipped")
@@ -55,6 +61,8 @@ TRUSTED_TYPES_BY_KIND = {
     RANDOM_FOREST_MODEL_KIND: ("sklearn.tree._tree.Tree",),
     MLP_MODEL_KIND: (),
     DEEP_MLP_MODEL_KIND: (),
+    FOUR_LAYER_MLP_MODEL_KIND: (),
+    ORDINAL_MLP_MODEL_KIND: ("bibazu_autotune.ml.ordinal_mlp.OrdinalMLPClassifier",),
 }
 
 
@@ -243,9 +251,14 @@ def _matches_model_kind(estimator, model_kind):
         from .ordinal_gaussian_process import OrdinalGaussianProcessClassifier
 
         return type(classifier) is OrdinalGaussianProcessClassifier
-    if model_kind in (MLP_MODEL_KIND, DEEP_MLP_MODEL_KIND):
+    if model_kind in (MLP_MODEL_KIND, DEEP_MLP_MODEL_KIND, FOUR_LAYER_MLP_MODEL_KIND):
         from sklearn.neural_network import MLPClassifier
 
         return type(classifier) is MLPClassifier
+
+    if model_kind == ORDINAL_MLP_MODEL_KIND:
+        from .ordinal_mlp import OrdinalMLPClassifier
+
+        return type(classifier) is OrdinalMLPClassifier
 
     return False
