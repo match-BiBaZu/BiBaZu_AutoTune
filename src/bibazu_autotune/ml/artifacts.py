@@ -11,7 +11,7 @@ from uuid import uuid4
 import numpy as np
 
 from .. import model_defaults
-from .features import FEATURE_VERSION, FEATURES, feature_list
+from .features import BASE_VERSION_BY_RESIDUAL, FEATURE_VERSION, FEATURES, feature_list
 
 GP_MODEL_KIND = "gp_physics_classifier"
 ORDINAL_GP_MODEL_KIND = "ordinal_gp_physics_classifier"
@@ -20,8 +20,11 @@ MLP_MODEL_KIND = "mlp_classifier"
 DEEP_MLP_MODEL_KIND = "deep_mlp_classifier"
 FOUR_LAYER_MLP_MODEL_KIND = "four_layer_mlp_classifier"
 ORDINAL_MLP_MODEL_KIND = "ordinal_mlp_classifier"
+RESIDUAL_GP_MODEL_KIND = "residual_gp_ovr_classifier"
 PHYSICS_INFORMED_FEATURES = "physics_informed_features"
 PHYSICS_INFORMED_FEATURES_LABEL = "Physics-Informed Features"
+RESIDUAL_LEARNING = "residual_learning"
+RESIDUAL_LEARNING_LABEL = "Residual Learning"
 FLIP_MODEL_LABELS = {
     GP_MODEL_KIND: "Gaußprozess",
     ORDINAL_GP_MODEL_KIND: "Ordinaler Gaußprozess",
@@ -30,6 +33,7 @@ FLIP_MODEL_LABELS = {
     DEEP_MLP_MODEL_KIND: "Neuronales Netzwerk (MLP, 2 Schichten)",
     FOUR_LAYER_MLP_MODEL_KIND: "Neuronales Netzwerk (MLP, 4 Schichten)",
     ORDINAL_MLP_MODEL_KIND: "Neuronales Netzwerk (Ordinales MLP)",
+    RESIDUAL_GP_MODEL_KIND: "Residual-Gaußprozess (OvR)",
 }
 MODEL_APPROACH_BY_KIND = {
     GP_MODEL_KIND: PHYSICS_INFORMED_FEATURES,
@@ -39,8 +43,12 @@ MODEL_APPROACH_BY_KIND = {
     DEEP_MLP_MODEL_KIND: PHYSICS_INFORMED_FEATURES,
     FOUR_LAYER_MLP_MODEL_KIND: PHYSICS_INFORMED_FEATURES,
     ORDINAL_MLP_MODEL_KIND: PHYSICS_INFORMED_FEATURES,
+    RESIDUAL_GP_MODEL_KIND: RESIDUAL_LEARNING,
 }
-MODEL_APPROACH_LABELS = {PHYSICS_INFORMED_FEATURES: PHYSICS_INFORMED_FEATURES_LABEL}
+MODEL_APPROACH_LABELS = {
+    PHYSICS_INFORMED_FEATURES: PHYSICS_INFORMED_FEATURES_LABEL,
+    RESIDUAL_LEARNING: RESIDUAL_LEARNING_LABEL,
+}
 FLIP_CLASSES = ("not_flipped", "flipped", "overflipped")
 SCHEMA_VERSION = 2
 FEATURE_SCHEMA = [{"name": name, "unit": unit} for name, unit in FEATURES]
@@ -63,6 +71,10 @@ TRUSTED_TYPES_BY_KIND = {
     DEEP_MLP_MODEL_KIND: (),
     FOUR_LAYER_MLP_MODEL_KIND: (),
     ORDINAL_MLP_MODEL_KIND: ("bibazu_autotune.ml.ordinal_mlp.OrdinalMLPClassifier",),
+    RESIDUAL_GP_MODEL_KIND: (
+        "bibazu_autotune.ml.residual_learning.gaussian_process.ResidualGaussianProcessClassifier",
+        *GP_KERNEL_TYPES,
+    ),
 }
 
 
@@ -89,6 +101,13 @@ def model_approach(metadata):
     return expected
 
 
+def _model_features(model_kind, feature_version):
+    columns = feature_list(feature_version)
+    if (model_kind == RESIDUAL_GP_MODEL_KIND) != (feature_version in BASE_VERSION_BY_RESIDUAL):
+        raise ValueError("Modelltyp und Merkmalsatz passen nicht zusammen.")
+    return columns
+
+
 def save_model(
     estimator,
     metadata,
@@ -101,7 +120,7 @@ def save_model(
 
     if model_kind not in TRUSTED_TYPES_BY_KIND:
         raise ValueError("Dieses Modell wird von AutoTune nicht unterstützt.")
-    columns = feature_list(feature_version)
+    columns = _model_features(model_kind, feature_version)
     if getattr(estimator, "n_features_in_", None) != len(columns):
         raise ValueError("Eingabebreite des Klassifikators passt nicht zum Merkmalsatz.")
     trained_classes = set(estimator.classes_)
@@ -177,7 +196,7 @@ def load_model(directory):
     if schema_version == 1 and model_kind != GP_MODEL_KIND:
         raise ValueError("Unbekanntes Modellformat.")
     metadata["model_approach"] = model_approach(metadata)
-    columns = feature_list(metadata.get("feature_version"))
+    columns = _model_features(model_kind, metadata.get("feature_version"))
     if (schema_version == 1 and metadata["feature_version"] != FEATURE_VERSION) or (
         metadata.get("features") != [{"name": name, "unit": unit} for name, unit in columns]
     ):
@@ -221,6 +240,11 @@ def load_model(directory):
 
 
 def _matches_model_kind(estimator, model_kind):
+    if model_kind == RESIDUAL_GP_MODEL_KIND:
+        from .residual_learning.gaussian_process import ResidualGaussianProcessClassifier
+
+        return type(estimator) is ResidualGaussianProcessClassifier and estimator.use_physics_prior
+
     if model_kind == RANDOM_FOREST_MODEL_KIND:
         from sklearn.ensemble import RandomForestClassifier
 

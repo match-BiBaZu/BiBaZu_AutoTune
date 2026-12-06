@@ -5,7 +5,13 @@ from dataclasses import dataclass
 import numpy as np
 
 from ..recipes import LIMITS
-from .features import FEATURE_VERSION, FILL_VERSION, feature_list, setpoint
+from .features import (
+    BASE_VERSION_BY_RESIDUAL,
+    FEATURE_VERSION,
+    FILL_VERSION,
+    feature_list,
+    setpoint,
+)
 
 MAX_POINTS = 10_000
 
@@ -34,6 +40,7 @@ class GridPoint:
     probabilities: dict[str, float]
     outside_features: tuple[str, ...]
     selection_score: float
+    reference_sps_mbar: float | None = None
 
     @property
     def flip_probability(self):
@@ -78,11 +85,14 @@ def score_grid(model, context, pressure, duration):
     pressures, durations = grid_axes(pressure, duration)
     version = getattr(model, "feature_version", FEATURE_VERSION)
     columns = feature_list(version)
-    fills = context.fill_values() if version == FILL_VERSION else ()
+    residual = version in BASE_VERSION_BY_RESIDUAL
+    base_version = BASE_VERSION_BY_RESIDUAL.get(version, version)
+    fills = context.fill_values() if base_version == FILL_VERSION else ()
     rows = []
     for duration_ms in durations:
         reference = context.analytical_gauge(duration_ms)
-        rows.extend(context.row(value, duration_ms, reference) + fills for value in pressures)
+        extra = fills + ((context.reference_sps_mbar(reference),) if residual else ())
+        rows.extend(context.row(value, duration_ms, reference) + extra for value in pressures)
 
     matrix = np.asarray(rows, dtype=float)
     lower, upper = model.feature_bounds.T
@@ -110,6 +120,7 @@ def score_grid(model, context, pressure, duration):
             {label: float(p) for label, p in zip(model.classes, probability, strict=True)},
             tuple(name for (name, _), flag in zip(columns, flags, strict=True) if flag),
             score,
+            reference_sps_mbar=row[-1] if residual else None,
         )
         for row, probability, flags, score in zip(rows, probabilities, outside, scores, strict=True)
     ]

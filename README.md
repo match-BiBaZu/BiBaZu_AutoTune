@@ -51,8 +51,13 @@ Empfehlung, die Schraffur weist auf Extrapolation hin. Ein Klick zeigt die
 Werte der ausgewählten Zelle und markiert die passende Zeile unter **Tabelle**.
 Die Modellauswahl kennzeichnet Gaußprozess, ordinalen Gaußprozess, Random Forest
 und die MLP-Varianten einschließlich des ordinalen MLP mit **Physics-Informed Features**.
+Der **Residual-Gaußprozess (OvR)** unter **Residual Learning** verwendet den
+SPS-Referenzdruck der ersten Kippkante als Ausgangspunkt und lernt aus den
+Versuchen die Wahrscheinlichkeiten der vollständigen Zieldrehung. Sein Raster
+zeigt den Referenzdruck je Impulsdauer im Tooltip.
 Das geladene Modell bestimmt den Merkmalsatz. `physics-v1` verwendet zwölf Eingaben.
 `physics-fill-2x2x2-v1` ergänzt acht Füllgrade der STL in der Ausgangspose.
+`residual-v1` und `residual-fill-2x2x2-v1` ergänzen den SPS-Referenzdruck.
 `H` zeigt von der aktiven Bandfläche weg, `L` folgt der Kippkante im vorgesehenen
 Drehsinn und `Q = H × L`. In Namen wie `fill_h1_q0_l1` steht 0 für die untere
 Koordinatenhälfte und 1 für die obere. Die Füllgrade gelten für das gesamte

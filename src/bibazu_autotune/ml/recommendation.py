@@ -67,6 +67,13 @@ class GridTable(QAbstractTableModel):
         if not index.isValid():
             return None
         point = self.rows[index.row()]
+        if role == Qt.ItemDataRole.ToolTipRole and point.reference_sps_mbar is not None:
+            detail = point_summary(point, "\n")
+            if point.outside_features:
+                detail += "\nAußerhalb der beobachteten Spannen: " + ", ".join(
+                    point.outside_features
+                )
+            return detail
         if point.outside_features:
             if role == Qt.ItemDataRole.ToolTipRole:
                 return "Außerhalb der beobachteten Spannen: " + ", ".join(point.outside_features)

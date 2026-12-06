@@ -8,6 +8,7 @@ from typing import Callable
 
 from ..analytical_model import AnalyticalPressureModel, ModelConfiguration, NozzleMount
 from ..candidate_transfer import candidate_setup_offset
+from ..pressure_scaling import scale_pressure
 from ..recipes import LIMITS, validate_parameters
 from .material_fill import FILL_FEATURES, material_fills
 
@@ -27,7 +28,21 @@ FEATURES = (
     ("delay_ms", "ms"),
 )
 FILL_VERSION = "physics-fill-2x2x2-v1"
-FEATURES_BY_VERSION = {FEATURE_VERSION: FEATURES, FILL_VERSION: FEATURES + FILL_FEATURES}
+RESIDUAL_VERSION = "residual-v1"
+RESIDUAL_FILL_VERSION = "residual-fill-2x2x2-v1"
+RESIDUAL_REFERENCE = ("reference_sps_mbar", "mbar SPS")
+RESIDUAL_VERSION_BY_BASE = {
+    FEATURE_VERSION: RESIDUAL_VERSION,
+    FILL_VERSION: RESIDUAL_FILL_VERSION,
+}
+BASE_VERSION_BY_RESIDUAL = {version: base for base, version in RESIDUAL_VERSION_BY_BASE.items()}
+FEATURES_BY_VERSION = {
+    FEATURE_VERSION: FEATURES,
+    FILL_VERSION: FEATURES + FILL_FEATURES,
+    RESIDUAL_VERSION: FEATURES + (RESIDUAL_REFERENCE,),
+    RESIDUAL_FILL_VERSION: FEATURES + FILL_FEATURES + (RESIDUAL_REFERENCE,),
+}
+TARGET_ANGLE_COLUMN = tuple(name for name, _ in FEATURES).index("target_angle_deg")
 
 
 def feature_list(version):
@@ -99,6 +114,16 @@ class FeatureContext:
             setpoint(duration_ms, "pulse_duration_ms"),
             finite_number(analytical_gauge_mbar, "analytical_gauge_mbar"),
             *(getattr(self, name) for name, _ in FEATURES[3:]),
+        )
+
+    def reference_sps_mbar(self, analytical_gauge_mbar):
+        return (
+            scale_pressure(
+                analytical_gauge_mbar * 100,
+                self.configuration.pressure_scale_a,
+                self.configuration.pressure_scale_b_pa,
+            ).gauge_pa
+            / 100
         )
 
 
