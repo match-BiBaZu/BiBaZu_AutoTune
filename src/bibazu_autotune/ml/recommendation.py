@@ -419,7 +419,11 @@ class RecommendationDialog(QDialog):
         if self.part_hash not in metadata["part_groups"]:
             details.append("Bauteil war nicht in den Trainingsdaten")
         if metadata["validation"].get("status") != "validated":
-            details.append("An neuen Bauteilen ungeprüft")
+            external = metadata.get("external_validation", {})
+            if external.get("status") == "validated":
+                details.append(f"Extern geprüft · {len(external.get('by_part', {}))} Bauteile")
+            else:
+                details.append("An neuen Bauteilen ungeprüft")
         summary = (
             f"Vorschlag {best.pressure_mbar} mbar SPS / {best.pulse_duration_ms} ms"
             f" · Score {best.selection_score:.4f}"

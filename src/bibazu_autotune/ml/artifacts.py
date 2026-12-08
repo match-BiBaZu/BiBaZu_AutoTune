@@ -51,6 +51,7 @@ MODEL_APPROACH_LABELS = {
 }
 FLIP_CLASSES = ("not_flipped", "flipped", "overflipped")
 SCHEMA_VERSION = 2
+TRAINING_SNAPSHOT_FILENAME = "training_snapshot.npz"
 FEATURE_SCHEMA = [{"name": name, "unit": unit} for name, unit in FEATURES]
 GP_KERNEL_TYPES = (
     "sklearn.gaussian_process.kernels.ConstantKernel",
@@ -87,9 +88,17 @@ def library_versions():
 
 
 def read_metadata(directory):
-    data = json.loads((Path(directory) / "metadata.json").read_text(encoding="utf-8"))
+    directory = Path(directory)
+    data = json.loads((directory / "metadata.json").read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError("Ungültige Modellmetadaten.")
+    for key in ("validation", "external_validation"):
+        try:
+            report = json.loads((directory / f"{key}.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(report, dict) and report.get("status") in ("validated", "unvalidated"):
+            data[key] = report
     return data
 
 
@@ -115,6 +124,7 @@ def save_model(
     *,
     model_kind=GP_MODEL_KIND,
     feature_version=FEATURE_VERSION,
+    training_snapshot=None,
 ):
     from skops.io import dump
 
@@ -153,6 +163,8 @@ def save_model(
         bundle = Path(staging) / "bundle"
         bundle.mkdir()
         dump(estimator, bundle / "model.skops")
+        if training_snapshot is not None:
+            np.savez_compressed(bundle / TRAINING_SNAPSHOT_FILENAME, **training_snapshot)
         (bundle / "metadata.json").write_text(
             json.dumps(metadata, ensure_ascii=False, indent=2, allow_nan=False),
             encoding="utf-8",
