@@ -25,7 +25,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from .analytical_model import ModelConfiguration
+from .analytical_model import DEFAULT_OFFSET_INSET_FRACTION, ModelConfiguration
 from .model_defaults import ModelDefaults, ModelDefaultsStore, validate_density
 from .pressure_scaling import PRESSURE_SCALING_SOURCE
 
@@ -165,7 +165,8 @@ class ModelPanel(QWidget):
         )
         self.fields["offset_inset_fraction"][0].setToolTip(
             "Anteil je Seite des zusammenhängenden nutzbaren Trefferbereichs, "
-            "nach Abzug von Strahlradius und Randabstand. Standard 20 %. "
+            "nach Abzug von Strahlradius und Randabstand. "
+            f"Standard {DEFAULT_OFFSET_INSET_FRACTION * 100:g} %. "
             "50 % wählt die Mitte. Aussparungen werden nicht überbrückt."
         )
         self.add_note(

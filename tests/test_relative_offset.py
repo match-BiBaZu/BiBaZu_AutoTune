@@ -143,7 +143,7 @@ def test_invalid_strategy_is_rejected(strategy):
         ModelConfiguration(offset_strategy=strategy).validate()
 
 
-def test_old_defaults_select_relative_twenty_percent_and_keep_saved_reserve(tmp_path):
+def test_old_defaults_select_relative_ten_percent_and_keep_saved_reserve(tmp_path):
     path = tmp_path / "defaults.json"
     raw = {
         "schema_version": 2,
@@ -153,7 +153,7 @@ def test_old_defaults_select_relative_twenty_percent_and_keep_saved_reserve(tmp_
     before = path.read_bytes()
     store = ModelDefaultsStore(path)
     config = store.load().configuration
-    assert config.offset_strategy == "relative" and config.offset_inset_fraction == 0.20
+    assert config.offset_strategy == "relative" and config.offset_inset_fraction == 0.10
     assert config.offset_safety_m == 0.007 and config.distance_m == 0.0174
     assert path.read_bytes() == before
     store.save_parameters(
@@ -168,7 +168,7 @@ def test_relative_gui_results_transfer_and_invalidation(offline_window, tmp_path
     panel = window.autotune_settings.model_panel
     assert panel.offset_strategy.currentData() == "relative"
     inset = panel.fields["offset_inset_fraction"][0]
-    assert inset.value() == 20 and inset.isEnabled()
+    assert inset.value() == 10 and inset.isEnabled()
     assert all(row["conveyor_velocity_delay"].isChecked() for row in window.editor.rows)
     path = tmp_path / "operator.stl"
     trimesh.creation.box(extents=[80, 30, 5]).export(path)
@@ -184,7 +184,7 @@ def test_relative_gui_results_transfer_and_invalidation(offline_window, tmp_path
     candidate = window.autotune_results.selected_candidate()
     assert candidate.impact.offset_strategy == "relative"
     details = window.autotune_results.details.toPlainText()
-    assert "Einrückung je Seite: 20 %" in details
+    assert "Einrückung je Seite: 10 %" in details
     assert "Zulässige Auslegungsbereiche X [mm]" in details
     assert "Mitte der Referenzdüse an der Bauteilvorderkante" in details
     assert window.editor.parameters() == before and not services.calls

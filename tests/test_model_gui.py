@@ -78,20 +78,25 @@ def test_belt_view_and_force_side_for_both_turns(
     impact = candidate.impact
     preview = window.autotune_results.preview
     points = [p for ring in impact.silhouette_rings for p in ring]
-    transform = preview._projection_transform(points, impact.jet_radius_m)
+    transform = preview._projection_transform(
+        points, impact.jet_radius_m, candidate.mount.normal_axis
+    )
 
     # +X is the leading edge and moves to the left in the operator's view.
     front = transform.map(QPointF(0.01, 0))
     back = transform.map(QPointF(-0.01, 0))
     assert front.x() < back.x()
-    assert transform.map(QPointF(0, 0.01)).y() < transform.map(QPointF(0, 0)).y()
+    # From above +Y points down the screen, and in the side view +Z points up.
+    origin = transform.map(QPointF(0, 0))
+    transverse_points_down = transform.map(QPointF(0, 0.01)).y() > origin.y()
+    assert transverse_points_down == (candidate.mount.normal_axis == "z")
 
     # Independent moment signs: +Z needs force at +X, +Y needs force at -X.
     expected_x_sign = (1 if axis == "z" else -1) * (1 if angle > 0 else -1)
     assert candidate.mechanics.pivot_m[0] == pytest.approx(-expected_x_sign * 0.01)
     visible = preview.visible_opening_indices()
     assert all(impact.points_m[i][0] * expected_x_sign > 0 for i in visible)
-    center_screen = transform.map(QPointF(0, 0)).x()
+    center_screen = origin.x()
     for i in visible:
         screen_x = transform.map(QPointF(impact.points_m[i][0], 0)).x()
         assert (screen_x < center_screen) == attack_left

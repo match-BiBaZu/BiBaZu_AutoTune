@@ -315,7 +315,7 @@ die Außenbreite über die Öffnungskanten beträgt **19,6 + 0,8 = 20,4 mm**.
 Beide Breiten werden in der GUI getrennt angezeigt. Sie bezeichnen die Öffnungen,
 während **24,88 mm** der Abstand zwischen zwei Düsenmitten ist.
 Die weiteren Vorgaben bleiben 25 mm Düse–Bauteil-Abstand, 20° Strahlöffnungswinkel,
-1 mm zusätzlichem Randabstand und **20 % Einrückung je Seite für Y/Z**,
+1 mm zusätzlichem Randabstand und **10 % Einrückung je Seite für Y/Z**,
 c_d=1, c_m=0,47, c_c=1, κ=1,4, 1,013 bar absolutem
 Umgebungsdruck und g=9,81 m/s². Außenbreite und Teilung werden gekoppelt editiert;
 der Abstand zwischen erster und letzter Lochmitte wird daraus berechnet. Der Konzentrizitätsfaktor
@@ -369,8 +369,8 @@ Der zusätzliche Randabstand dient der Offsetauslegung und wird nicht von der
 Trefferfläche abgezogen. Unter **Treffer und Offset → Y/Z-Offsetstrategie** ist
 **Relativ zur Trefferfläche** voreingestellt. Nach Abzug von Strahlradius und
 obligatorischem Randabstand werden die zusammenhängenden zulässigen X-Intervalle
-für jede Öffnung bestimmt. Aus `[a, b]` wird bei der Vorgabe **20 % je Seite**
-`[a + 0,20·(b−a), a + 0,80·(b−a)]`. Aussparungen und getrennte Flächen werden
+für jede Öffnung bestimmt. Aus `[a, b]` wird bei der Vorgabe **10 % je Seite**
+`[a + 0,10·(b−a), a + 0,90·(b−a)]`. Aussparungen und getrennte Flächen werden
 einzeln behandelt und niemals durch die Einrückung überbrückt.
 
 Die Einstellung **Einrückung je Seite [%]** gilt für beide Y/Z-Drehrichtungen und
@@ -385,10 +385,10 @@ Y/Z-Auswahl **ersetzt und nicht addiert**. X-Kippbewegungen behalten die bisheri
 zentrierte Auswahl mit fester Reserve. Zu kurze Intervalle für die feste Reserve
 werden weiterhin abgelehnt. Seitliche Reihenabstände bleiben unverändert.
 
-Strategie und Einrückung werden mit den Modellstandards gespeichert. Alte
-Standarddateien erhalten beim Laden die relative Strategie mit 20 %, während
-gespeicherte feste Reserven und übrige Werte erhalten bleiben. Erst ausdrückliches
-Speichern aktualisiert die Datei. Treffergewichte, Hebelarme, Kraft und Druck werden
+Strategie und Einrückung werden mit den Modellstandards gespeichert. Für fehlende
+Einträge gelten beim Laden die relative Strategie und 10 % Einrückung. Vorhandene
+Einträge behalten ihren Wert. Erst ausdrückliches Speichern aktualisiert die
+Datei. Treffergewichte, Hebelarme, Kraft und Druck werden
 an der neu gewählten Startposition berechnet. Band- und Kippbewegung während des
 Impulses sowie Ventilverzögerungen werden nicht dynamisch simuliert.
 Für Strahlradius r_j und wirksame Fläche gilt:
@@ -413,15 +413,15 @@ Pressure-GUI. Bei einer quer zu X liegenden Reihe gilt deshalb
 Die frühere Konvention ab erster Strahlrandberührung wird nicht mehr verwendet.
 
 Für eine rechteckige Fläche der Länge L mit `c = r_j + Randabstand` und
-`f = 0,20` gilt `Offset_vorne = c + f·(L−2c)` und
-`Offset_hinten = c + (1−f)·(L−2c)`, also bei 20 % **`c + 0,8·(L−2c)`**.
+`f = 0,10` gilt `Offset_vorne = c + f·(L−2c)` und
+`Offset_hinten = c + (1−f)·(L−2c)`, also bei 10 % **`c + 0,9·(L−2c)`**.
 Mit 17,4 mm Düsenabstand, 20° Öffnungswinkel,
 0,8 mm Lochdurchmesser und 1 mm Randabstand ergeben sich beispielsweise:
 
 | Bauteillänge | Offset vorne | Offset hinten |
 | --- | --- | --- |
-| 80 mm | 18,7 mm | 61,3 mm |
-| 20 mm | 6,7 mm | 13,3 mm |
+| 80 mm | 11,6 mm | 68,4 mm |
+| 20 mm | 5,6 mm | 14,4 mm |
 
 Bei unregelmäßigen Konturen entscheidet das jeweilige zusammenhängende Intervall,
 nicht die Bounding-Box. Bei längs zu X liegenden Reihen gilt zusätzlich der
@@ -479,9 +479,8 @@ Die benötigte mittlere Gesamtkraft steht außerdem direkt in der Tabellenspalte
 **Kraft [N]**; bei fehlgeschlagener Berechnung erscheint dort **—**.
 Grüne Strahlkreise bedeuten Gewicht 1, orangefarbene Gewicht 0,5 und rote Gewicht 0.
 Das Trefferbild zeigt die **Förderbandrichtung (+X) von rechts nach links** als Pfeil.
-Größere X-Koordinaten liegen deshalb links im Bild; die Querrichtung Y beziehungsweise Z
-zeigt nach oben. Die Ansicht ist gegenüber der bisherigen Darstellung horizontal
-gespiegelt, die Anlagenkoordinaten und die Offsetberechnung bleiben unverändert.
+Größere X-Koordinaten liegen links im Bild. In der X/Y-Draufsicht zeigt +Y nach
+unten. In der X/Z-Seitenansicht zeigt +Z nach oben.
 Welche Bauteilseite beaufschlagt wird, bestimmt der gewünschte Drehsinn zusammen
 mit der Kippkante und der Strahlrichtung. Bei umgekehrtem Drehsinn wechselt für
 Y-/Z-Drehungen die Kippkante und damit auch die Seite für den Kraftangriff.

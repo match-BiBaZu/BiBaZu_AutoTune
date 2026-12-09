@@ -39,8 +39,8 @@ class ImpactPreview(QWidget):
             return tuple(range(len(impact.points_m)))
         return ()
 
-    def _projection_transform(self, points, radius):
-        """Display +X to the left, matching the machine's observed belt travel."""
+    def _projection_transform(self, points, radius, normal_axis):
+        """Display +X to the left and look at the plane from its positive normal."""
         xmin, xmax = min(p[0] for p in points) - radius, max(p[0] for p in points) + radius
         ymin, ymax = min(p[1] for p in points) - radius, max(p[1] for p in points) + radius
         scale = min(
@@ -48,9 +48,10 @@ class ImpactPreview(QWidget):
             (self.height() - 95) / max(ymax - ymin, 1e-9),
         )
         x_origin = (self.width() - (xmax - xmin) * scale) / 2
-        return QTransform(
-            -scale, 0, 0, -scale, x_origin + xmax * scale, self.height() - 60 + ymin * scale
-        )
+        vertical_scale = scale if normal_axis == "z" else -scale
+        bottom = ymax if normal_axis == "z" else ymin
+        y_origin = self.height() - 60 - bottom * vertical_scale
+        return QTransform(-scale, 0, 0, vertical_scale, x_origin + xmax * scale, y_origin)
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -61,8 +62,8 @@ class ImpactPreview(QWidget):
             painter.drawText(12, 25, "Kandidat mit berechneten Auftreffpunkten auswählen.")
             return
         impact = c.impact
-        normal_index = "xyz".index(c.mount.normal_axis)
-        transverse = 2 if normal_index == 1 else 1
+        normal_axis = c.mount.normal_axis
+        transverse = 2 if normal_axis == "y" else 1
         indices = self.visible_opening_indices()
         if not indices:
             painter.drawText(12, 25, "Keine eingeschalteten Düsen vorhanden.")
@@ -70,7 +71,7 @@ class ImpactPreview(QWidget):
         points = [(impact.points_m[i][0], impact.points_m[i][transverse]) for i in indices]
         all_points = [p for ring in impact.silhouette_rings for p in ring] + points
         radius = impact.jet_radius_m
-        transform = self._projection_transform(all_points, radius)
+        transform = self._projection_transform(all_points, radius, normal_axis)
         scale = abs(transform.m11())
 
         def point(x, y):
@@ -94,10 +95,11 @@ class ImpactPreview(QWidget):
             painter.drawEllipse(point(x, y), radius * scale, radius * scale)
             painter.drawText(point(x, y), f"{opening[0]}.{opening[1]}")
         painter.setPen(QColor("#334155"))
+        projection = "Draufsicht X/Y" if normal_axis == "z" else "Seitenansicht X/Z"
         painter.drawText(
             12,
             16,
-            f"Projektion X/{'XYZ'[transverse]} · grün: 1 · orange: 0,5 · rot: 0 · nur aktive Düsen",
+            f"{projection} · grün: 1 · orange: 0,5 · rot: 0 · nur aktive Düsen",
         )
         # Screen-space annotation: keep arrow and label clear of the scaled geometry.
         left, right = self.width() * 0.3, self.width() * 0.7

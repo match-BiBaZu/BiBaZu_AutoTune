@@ -32,6 +32,7 @@ CandidateKey = tuple[int, int]  # Array and reference nozzle (1 or 4).
 EPS = 1e-10
 DEFAULT_ROW_CENTER_M = 0.01244
 DEFAULT_NOZZLE_SPACING_M = 0.02488
+DEFAULT_OFFSET_INSET_FRACTION = 0.10
 
 
 def _vector(values) -> Vector:
@@ -86,7 +87,7 @@ class ModelConfiguration:
     margin_m: float = 0.001
     offset_safety_m: float = 0.005
     offset_strategy: OffsetStrategy = "relative"
-    offset_inset_fraction: float = 0.20
+    offset_inset_fraction: float = DEFAULT_OFFSET_INSET_FRACTION
     drag_coefficient: float = 1.0
     mesh_coefficient: float = 0.47
     concentricity_coefficient: float = 1.0

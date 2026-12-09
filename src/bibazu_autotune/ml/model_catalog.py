@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .artifacts import FLIP_MODEL_LABELS, MODEL_APPROACH_LABELS, model_approach, read_metadata
+from .offset_coverage import OFFSET_TRAINING_SETUPS
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,7 @@ class ModelEntry:
     trials: int | None = None
     parts: int | None = None
     feature_version: str | None = None
+    offset_training_setups: tuple[dict, ...] = ()
 
     @property
     def kind_label(self):
@@ -96,6 +98,7 @@ def read_catalog(directory):
             name = name.removesuffix(f" · {kind}") or name
         trials = metadata.get("trials")
         groups = metadata.get("part_groups")
+        offset_setups = metadata.get(OFFSET_TRAINING_SETUPS)
         entries.append(
             ModelEntry(
                 path=path,
@@ -106,6 +109,9 @@ def read_catalog(directory):
                 created=local_training_time(metadata.get("created_utc")),
                 trials=trials if type(trials) is int and trials >= 0 else None,
                 parts=len(groups) if isinstance(groups, list) else None,
+                offset_training_setups=(
+                    tuple(offset_setups) if isinstance(offset_setups, list) else ()
+                ),
             )
         )
     return sorted(entries, key=lambda entry: entry.timestamp, reverse=True)

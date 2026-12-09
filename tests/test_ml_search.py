@@ -8,14 +8,18 @@ import numpy as np
 import pytest
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
+from test_analytical_model import pose
+from test_engine import parameters
 from test_gui import offline_window as offline_window
 from test_model_gui import prepare
+from test_nozzle_groups import box_analysis
 
-from bibazu_autotune.analytical_model import AnalyticalPressureModel
+from bibazu_autotune.analytical_model import AnalyticalPressureModel, ModelConfiguration
 from bibazu_autotune.ml.artifacts import FLIP_CLASSES, GP_MODEL_KIND, ORDINAL_GP_MODEL_KIND
 from bibazu_autotune.ml.features import FEATURES, context_for_candidate, context_from_snapshot
 from bibazu_autotune.ml.grid_heatmap import heatmap_color
 from bibazu_autotune.ml.model_catalog import ModelPicker
+from bibazu_autotune.ml.offset_coverage import OFFSET_TRAINING_SETUPS
 from bibazu_autotune.ml.recommendation import RecommendationDialog
 from bibazu_autotune.ml.search import GridRange, grid_axes, score_grid
 
@@ -256,6 +260,88 @@ def test_ml_recommendation_from_poses_without_calculation_or_plc(
     assert window.state == "disconnected"
     assert window.editor.parameters() == before
     assert not services.calls and not errors
+
+
+def test_recommendation_recalculates_offset_settings_and_checks_model_coverage(
+    offline_window, tmp_path, monkeypatch
+):
+    window, _, _, wait = offline_window
+    analysis = box_analysis(tmp_path, length=20)
+    config = ModelConfiguration(distance_m=0.0174, margin_m=0)
+    model_path = tmp_path / "model"
+    write_model(model_path, GP_MODEL_KIND)
+    monkeypatch.setattr("bibazu_autotune.ml.recommendation.model_directory", lambda: tmp_path)
+    received_offsets = []
+
+    def probabilities(features):
+        offset_column = [name for name, _ in FEATURES].index("offset_mm")
+        received_offsets.extend(features[:, offset_column])
+        return np.tile([0.25, 0.75], (len(features), 1))
+
+    model = SimpleNamespace(
+        classes=("not_flipped", "flipped"),
+        feature_bounds=np.tile([0, 1e9], (len(FEATURES), 1)),
+        probabilities=probabilities,
+        metadata={"part_groups": [analysis.sha256], "validation": {"status": "validated"}},
+    )
+    monkeypatch.setattr("bibazu_autotune.ml.recommendation.load_model", lambda _: model)
+    dialog = RecommendationDialog(None, analysis.sha256, "Quader", window)
+    dialog.prepare_workpiece(
+        analysis, pose("y", -90, sha=analysis.sha256), parameters(), config, (4, 1)
+    )
+    wait(lambda: dialog.worker is None)
+    assert dialog.inset.value() == 10
+    assert dialog.margin.value() == 1
+    assert dialog.context.offset_mm == 5.6
+    assert dialog.offset_warning.isHidden()
+    initial_lever = dialog.context.lever_arm_m
+
+    dialog.inset.setValue(0)
+    assert not dialog.search.isEnabled()
+    wait(lambda: dialog.worker is None)
+    assert dialog.context.offset_mm == 4.5
+    assert dialog.context.lever_arm_m > initial_lever
+    assert "Empfohlen sind 10 %" in dialog.offset_warning.text()
+    dialog.pressure[1].setValue(dialog.pressure[0].value())
+    dialog.duration[1].setValue(dialog.duration[0].value())
+    dialog.search.click()
+    wait(lambda: dialog.worker is None)
+    assert received_offsets == [4.5]
+    assert "Offset 4.5 mm · Einrückung 0 %" in dialog.status.text()
+
+    coverage = dict(dialog.offset_training_setup, part_hash="another-standing-part")
+    assert coverage["standing_20x20"]
+    metadata_file = model_path / "metadata.json"
+    metadata = json.loads(metadata_file.read_text(encoding="utf-8"))
+    other_offset = dict(coverage, offset_mm=3.6)
+    metadata_file.write_text(
+        json.dumps({**metadata, OFFSET_TRAINING_SETUPS: [other_offset]}), encoding="utf-8"
+    )
+    dialog.refresh_models()
+    assert "Empfohlen sind 10 %" in dialog.offset_warning.text()
+
+    metadata_file.write_text(
+        json.dumps({**metadata, OFFSET_TRAINING_SETUPS: [coverage]}), encoding="utf-8"
+    )
+    dialog.refresh_models()
+    assert dialog.offset_warning.isHidden()
+    assert dialog.grid.rowCount() == 0
+
+    dialog.margin.setValue(0)
+    assert not dialog.search.isEnabled()
+    wait(lambda: dialog.worker is None)
+    assert dialog.context.offset_mm == 3.5
+    assert "1 mm Randabstand" in dialog.offset_warning.text()
+    dialog.search.click()
+    wait(lambda: dialog.worker is None)
+    assert received_offsets == [4.5, 3.5]
+    assert "Offset 3.5 mm · Einrückung 0 % · Randabstand 0 mm" in dialog.status.text()
+
+    dialog.inset.setValue(10)
+    wait(lambda: dialog.worker is None)
+    assert dialog.context.offset_mm == 4.8
+    assert "1 mm Randabstand" in dialog.offset_warning.text()
+    dialog.close()
 
 
 def write_model(path, kind, created_utc=None, trials=None, *, name="Flipmodell"):

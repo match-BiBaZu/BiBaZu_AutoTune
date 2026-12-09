@@ -20,17 +20,25 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..analytical_model import AnalyticalModel
+from ..analytical_model import (
+    DEFAULT_OFFSET_INSET_FRACTION,
+    AnalyticalModel,
+    ModelConfiguration,
+    resolve_turn,
+)
 from ..recipes import LIMITS
 from .artifacts import FLIP_CLASSES, load_model, model_directory
 from .features import context_for_candidate
 from .grid_heatmap import CLASS_LABELS, GridHeatmap, legend_swatch, point_summary
 from .model_catalog import ModelPicker, read_catalog
+from .offset_coverage import has_offset_training_coverage, is_20x20_support, offset_training_setup
 from .search import GridRange, grid_axes, score_grid
 
 PROBABILITY_HEADERS = tuple(f"P({label})" for label in FLIP_CLASSES)
 DEFAULT_PRESSURE = GridRange(1000, 6000, 100)
 DEFAULT_DURATION = GridRange(20, 100, 10)
+DEFAULT_INSET_PERCENT = DEFAULT_OFFSET_INSET_FRACTION * 100
+DEFAULT_MARGIN_MM = ModelConfiguration().margin_m * 1000
 
 
 class GridTable(QAbstractTableModel):
@@ -129,7 +137,31 @@ class SetupWorker(QThread):
                     failures.append(f"{label} · {exc}")
                     continue
                 label += f" · Offset {context.offset_mm:g} mm · Verzögerung {context.delay_ms:g} ms"
-                self.options.append((candidate.key, label, context))
+                impact = candidate.impact
+                training_setup = None
+                if impact.offset_strategy == "relative":
+                    source = self.pose["source_quaternion_xyzw"]
+                    standing = (
+                        candidate.turn.axis == "y"
+                        and candidate.turn.signed_angle_deg < 0
+                        and is_20x20_support(
+                            self.analysis.vertices_m,
+                            source,
+                            candidate.mount.normal_axis,
+                            self.configuration.contact_tolerance_m,
+                        )
+                    )
+                    training_setup = offset_training_setup(
+                        self.analysis.sha256,
+                        source,
+                        candidate.turn,
+                        candidate.mount,
+                        impact.active_nozzles,
+                        impact.offset_inset_fraction,
+                        offset_mm=context.offset_mm,
+                        standing_20x20=standing,
+                    )
+                self.options.append((candidate.key, label, context, training_setup))
             if not self.options:
                 self.error = "Kein geeigneter Aufbau gefunden.\n" + "\n".join(failures)
         except Exception as exc:
@@ -174,6 +206,8 @@ class RecommendationDialog(QDialog):
         self.worker = None
         self.setup_current = True
         self.setup_picker = self.belt_speed = None
+        self.inset = self.margin = self.offset_warning = None
+        self.offset_training_setup = None
         self.setup_error = ""
         self.catalog = []
         self.selected_model = None
@@ -240,6 +274,7 @@ class RecommendationDialog(QDialog):
         self.refresh_models()
 
     def prepare_workpiece(self, analysis, pose, parameters, configuration, preferred_key):
+        self.workpiece_inputs = analysis, pose, parameters, configuration
         self.setup_picker = QComboBox()
         self.setup_picker.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.belt_speed = QDoubleSpinBox()
@@ -249,12 +284,60 @@ class RecommendationDialog(QDialog):
         self.belt_speed.setValue(parameters["conveyor_speed_mm_per_sec"])
         self.form.insertRow(0, "Aufbau", self.setup_picker)
         self.form.insertRow(1, "Geplante Bandgeschwindigkeit", self.belt_speed)
+        try:
+            relative = configuration.offset_strategy == "relative" and (
+                resolve_turn(pose, configuration).axis in ("y", "z")
+            )
+        except ValueError:
+            relative = False  # The setup worker reports the pose error.
+        if relative:
+            self.inset = QDoubleSpinBox()
+            self.inset.setRange(0, 50)
+            self.inset.setDecimals(1)
+            self.inset.setSuffix(" %")
+            self.inset.setKeyboardTracking(False)
+            self.inset.setValue(DEFAULT_INSET_PERCENT)
+            self.margin = QDoubleSpinBox()
+            self.margin.setRange(0, 1000)
+            self.margin.setDecimals(6)
+            self.margin.setSingleStep(0.1)
+            self.margin.setSuffix(" mm")
+            self.margin.setKeyboardTracking(False)
+            self.margin.setValue(DEFAULT_MARGIN_MM)
+            self.margin.setToolTip("Zusätzlicher Abstand zwischen Strahlrand und Bauteilkante.")
+            self.offset_warning = QLabel()
+            self.offset_warning.setWordWrap(True)
+            self.offset_warning.hide()
+            self.form.insertRow(2, "Einrückung je Seite", self.inset)
+            self.form.insertRow(3, "Zusätzlicher Randabstand", self.margin)
+            self.form.insertRow(4, self.offset_warning)
+            self.inset.valueChanged.connect(self.recalculate_offset)
+            self.margin.valueChanged.connect(self.recalculate_offset)
         self.setup_picker.currentIndexChanged.connect(self.select_setup)
         self.belt_speed.valueChanged.connect(self.invalidate)
+        self.start_setup(preferred_key)
+
+    def recalculate_offset(self):
+        selection = self.setup_picker.currentData()
+        self.start_setup(selection[0] if selection is not None else None)
+
+    def start_setup(self, preferred_key):
+        analysis, pose, parameters, configuration = self.workpiece_inputs
+        if self.inset is not None:
+            configuration = replace(
+                configuration,
+                offset_inset_fraction=self.inset.value() / 100,
+                margin_m=self.margin.value() / 1000,
+            )
+        self.setup_picker.blockSignals(True)
+        self.setup_picker.clear()
+        self.setup_picker.blockSignals(False)
+        self.context = self.offset_training_setup = None
+        self.setup_error = ""
         self.worker = SetupWorker(analysis, pose, parameters, configuration, self)
         self.worker.finished.connect(lambda: self.show_setups(preferred_key))
+        self.invalidate()
         self.status.setText("Ermittle geeignete Arrays, Düsen und Offset …")
-        self.update_controls()
         self.worker.start()
 
     def show_setups(self, preferred_key):
@@ -264,8 +347,8 @@ class RecommendationDialog(QDialog):
             self.setup_error = worker.error
             self.setup_picker.blockSignals(True)
             selected = 0
-            for index, (key, label, context) in enumerate(worker.options):
-                self.setup_picker.addItem(label, context)
+            for index, (key, label, context, training_setup) in enumerate(worker.options):
+                self.setup_picker.addItem(label, (key, context, training_setup))
                 if key == preferred_key:
                     selected = index
             self.setup_picker.setCurrentIndex(selected if worker.options else -1)
@@ -273,7 +356,9 @@ class RecommendationDialog(QDialog):
         self.select_setup()
 
     def select_setup(self, *_):
-        self.context = self.setup_picker.currentData()
+        selection = self.setup_picker.currentData()
+        self.context = selection[1] if selection is not None else None
+        self.offset_training_setup = selection[2] if selection is not None else None
         self.invalidate()
 
     def add_map_tab(self, title, heatmap, probability=None):
@@ -351,6 +436,27 @@ class RecommendationDialog(QDialog):
     def invalidate(self, *_):
         self.show_points(())
         self.update_controls()
+        if self.offset_warning is not None:
+            show_warning = (
+                self.setup_current
+                and self.offset_training_setup is not None
+                and self.selected_model is not None
+                and (
+                    self.inset.value() != DEFAULT_INSET_PERCENT
+                    or self.margin.value() != DEFAULT_MARGIN_MM
+                )
+                and not has_offset_training_coverage(
+                    self.offset_training_setup, self.selected_model.offset_training_setups
+                )
+            )
+            self.offset_warning.setText(
+                "Für diese Lage und diesen Offset fehlen passende Trainingsdaten. "
+                f"Empfohlen sind {DEFAULT_INSET_PERCENT:g} % Einrückung "
+                f"und {DEFAULT_MARGIN_MM:g} mm Randabstand."
+                if show_warning
+                else ""
+            )
+            self.offset_warning.setVisible(show_warning)
         if not self.setup_current:
             self.status.setText("Aufbau geändert. ML-Empfehlung erneut öffnen.")
         elif self.setup_error:
@@ -371,6 +477,9 @@ class RecommendationDialog(QDialog):
         if self.setup_picker is not None:
             self.setup_picker.setEnabled(editable and self.setup_picker.count() > 1)
             self.belt_speed.setEnabled(editable and self.context is not None)
+        if self.inset is not None:
+            self.inset.setEnabled(editable)
+            self.margin.setEnabled(editable)
         self.search.setEnabled(
             editable and self.context is not None and self.selected_model is not None and has_speed
         )
@@ -428,6 +537,12 @@ class RecommendationDialog(QDialog):
             f"Vorschlag {best.pressure_mbar} mbar SPS / {best.pulse_duration_ms} ms"
             f" · Score {best.selection_score:.4f}"
         )
+        if self.setup_picker is not None:
+            summary += f" · Offset {self.context.offset_mm:g} mm"
+        if self.inset is not None:
+            summary += (
+                f" · Einrückung {self.inset.value():g} % · Randabstand {self.margin.value():g} mm"
+            )
         if best.analytical_mbar is not None:
             summary += f" · analytisch {best.analytical_mbar:.2f} mbar Überdruck"
         self.status.setText(summary + "\n" + " · ".join(details))
