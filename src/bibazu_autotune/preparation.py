@@ -249,9 +249,11 @@ class AutotuneSettingsPage(QWidget):
         elif self.model_result is not None:
             count = sum(c.pressure is not None for c in result.candidates)
             scaled = sum(c.sps_pressure is not None for c in result.candidates)
+            offsets = len(result.offset.value or {})
+            action = " Kandidat zur Übernahme auswählen." if scaled else ""
             self.status_changed.emit(
-                f"Berechnung abgeschlossen · {count} analytische Ergebnisse, "
-                f"{scaled} SPS-Druckvorschläge. Kandidat zur Übernahme auswählen."
+                f"Berechnung abgeschlossen · {offsets} Offsets, {count} analytische Ergebnisse, "
+                f"{scaled} SPS-Druckvorschläge.{action}"
             )
         elif any(c.status == "pending" for c in result.candidates):
             self.status_changed.emit("Bereit zur Berechnung.")

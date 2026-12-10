@@ -349,13 +349,22 @@ g_vec = -g * (sin(α), cos(α)*sin(β), cos(α)*cos(β))
 ```
 
 Das vollständige Mesh wird in die Ausgangspose gedreht und an Y=0/Z=0 angelegt.
-Das Modell bestimmt die Kontakt-/Kippkante, transformiert Schwerpunkt und
-Schwerpunkttensor und ergänzt für das Trägheitsmoment J um die Kippkante den
+Das Modell bestimmt die Kontakt-/Kippachse, transformiert Schwerpunkt und
+Schwerpunkttensor und ergänzt für das Trägheitsmoment J um die Kippachse den
 Steiner-Anteil. Die maximale potentielle Energie entlang der gewünschten Drehung
-liefert Δh. Eine fehlende geradlinige Kippkante, eine Durchdringung der Auflageflächen
-vor dem Kipppunkt oder ein vor dem Kipppunkt endender Drehwinkel sperren den Kandidaten.
+liefert Δh. Ein fehlender geeigneter Kontakt, eine Durchdringung der Auflageflächen
+vor dem Kipppunkt oder ein vor dem Kipppunkt endender Drehwinkel sperren die Druckberechnung.
 Mehrstufige Routen werden noch nicht berechnet. Bei mehrdeutigen manuellen Posen
 werden Achse und Drehsinn im Dialog auf der Hauptseite bestätigt; sie müssen zur Zielpose passen.
+
+Bei einer erkannten kreisförmigen Stirnfläche kann der Kontakt ein Punkt am
+Stirnrand oder am Ende des Mantelkontakts sein. Durch diesen Punkt `P` verläuft
+die feste Kippachse in Richtung der vorgegebenen Drehachse `e`. Die Gerade lautet
+`P + s·e`. Die Rechnung für Trägheitsmoment, Schwerpunkterhöhung und Hebelarm
+verwendet diese Gerade. Die Erkennung prüft die ebenen Stirnflächen in der
+Ausgangspose anhand der STL-Außenkontur. Die Drehung um die eindeutig erkannte
+Längsachse sperrt Druckvorschlag, Übernahme und ML-Empfehlung. Ein berechenbarer
+Offset bleibt in der Tabelle sichtbar.
 
 Jede Öffnung erhält ein Treffergewicht **0, 0,5 oder 1**, abhängig davon, welcher
 Anteil ihres Strahlquerschnitts von der projizierten Bauteilfläche überdeckt wird.
@@ -401,7 +410,7 @@ A_eff = sum(w_i * π * r_j²)  # Nur Öffnungen eingeschalteter Düsen.
 
 Gewicht 0,5 trägt die halbe Strahlfläche bei; die Druckformel bleibt bestehen.
 Für mehrere Düsen ersetzt der flächengewichtete Hebelarm ℓ_eff den Einzelhebelarm.
-Die Einzelhebelarme ℓ_i folgen aus Auftreffpunkt, Kippkante und Strahlrichtung.
+Die Einzelhebelarme ℓ_i folgen aus Auftreffpunkt, Kippachse und Strahlrichtung.
 Der feste Offsetbezug bleibt bei Düse 1 beziehungsweise 4, auch wenn diese aus ist;
 die erste aktive Öffnung wird nicht als neuer Nullpunkt verwendet.
 Die dreistufige Bewertung ist eine Näherung der Flächenüberdeckung und keine
@@ -427,7 +436,7 @@ Bei unregelmäßigen Konturen entscheidet das jeweilige zusammenhängende Interv
 nicht die Bounding-Box. Bei längs zu X liegenden Reihen gilt zusätzlich der
 vorzeichenbehaftete Abstand jeder Öffnung von der **Reihenmitte der Referenzdüse 4**
 sowie der Montageversatz der Erweiterungsdüse. Der Schwerpunktabstand und der
-tatsächliche Hebelarm zur Kippkante
+tatsächliche Hebelarm zur Kippachse
 werden getrennt ausgewiesen. Für Y/Z wird die äußerste Position mit positivem
 Hebelarm gewählt, bei der zunächst möglichst viele Düsen mindestens einen vollständig
 abgedeckten Strahl einschließlich Randabstand besitzen. Unter diesen Positionen
@@ -436,6 +445,14 @@ So schaltet eine geringfügig schräge Bauteilkante nicht unnötig weitere Düse
 Für X wird die Mitte des längsten Offsetbereichs mit der
 maximalen Zahl solcher vollständig abgedeckten Strahlen gewählt. Der anschließend
 angezeigte Treffervektor und die Kraftberechnung verwenden die dreistufigen Gewichte.
+
+Für Zylinder mit kreisförmiger Stirnprojektion wird bei Y/Z der Durchmesser
+als Länge `L` in dieselbe Offsetformel eingesetzt. Bei fester Reserve ersetzt deren
+Millimeterwert den relativen Term `f·(L−2c)`. Liegt der Zylinder längs in
+Förderrichtung, gilt für seine rechteckige Seitenprojektion die Quaderregel
+mit der Bauteillänge, bei X mit der beschriebenen Zentrierung der Lochreihen.
+Die Trefferprüfung verwendet die STL-Projektion. Auch wenn die Kippmechanik
+scheitert, zeigt die Ergebnistabelle den berechenbaren Zylinder-Offset an.
 
 Mit Impulsdauer Δt und Hebelarm ℓ wird die erforderliche mittlere Kraft berechnet:
 

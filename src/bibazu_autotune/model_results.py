@@ -213,8 +213,13 @@ class CalculationResultsWidget(QWidget):
         lines.append("SPS-Offset 0 mm: Mitte der Referenzdüse an der Bauteilvorderkante.")
         if c.mechanics:
             m = c.mechanics
+            if m.edge_m is None:
+                lines.append(
+                    f"Kontaktpunkt [mm]: {vector(m.pivot_m)} · Kippachse {c.turn.axis.upper()}"
+                )
+            else:
+                lines.append(f"Kippkante [mm]: {vector(m.edge_m[0])} → {vector(m.edge_m[1])}")
             lines += [
-                f"Kippkante [mm]: {vector(m.edge_m[0])} → {vector(m.edge_m[1])}",
                 f"J um Kippachse [kg·m²]: {m.inertia_axis_kg_m2:.8g}",
                 f"Δh [m]: {m.delta_h_m:.8g}; Kipppunkt [°]: {m.tipping_angle_deg:.6g}",
                 f"Schwerpunkt [mm]: {vector(c.center_m)}",
@@ -229,6 +234,11 @@ class CalculationResultsWidget(QWidget):
                 if i.offset_strategy == "relative"
                 else "Offsetstrategie: Feste Reserve"
             )
+            if i.offset_length_m is not None:
+                lines.append(
+                    f"Projizierte Bauteillänge in X [mm]: {i.offset_length_m * 1000:.6g}. "
+                    "Die Trefferprüfung verwendet die STL-Kontur."
+                )
             if i.opening_ids:
                 for nozzle in sorted({n for n, _ in i.opening_ids}):
                     indices = [j for j, (n, _) in enumerate(i.opening_ids) if n == nozzle]
@@ -252,10 +262,14 @@ class CalculationResultsWidget(QWidget):
                 f"Vollständig abgedeckt einschließlich Offset-Randabstand: {i.full_weights}",
                 "Gewicht 0,5 trägt die halbe Strahlfläche bei. "
                 "Die Treffergrenzen stehen unter Modellparameter.",
-                f"Wirksamer Hebelarm zur Kippkante [mm]: {i.lever_arm_m * 1000:.6g}",
                 f"A_eff [mm²]: {i.area_eff_m2 * 1e6:.6g}; "
                 f"Strahlradius [mm]: {i.jet_radius_m * 1000:.6g}",
             ]
+            if i.lever_arm_m is not None:
+                reference = (
+                    "Kippachse" if c.mechanics and c.mechanics.edge_m is None else "Kippkante"
+                )
+                lines.append(f"Wirksamer Hebelarm zur {reference} [mm]: {i.lever_arm_m * 1000:.6g}")
             lines.append(
                 "Auftreffpunkte P und Abstandsvektoren ΔM zum geometrischen Mittelpunkt, "
                 "ΔS zum Schwerpunkt; alle Koordinaten X/Y/Z in mm:"

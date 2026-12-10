@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from itertools import pairwise
 from typing import Literal, Protocol
 
 import numpy as np
-from shapely import LineString, Point, polygons, union_all
+from shapely import LineString, Point, Polygon, polygons, union_all
+from shapely.errors import GEOSException
 
 from .geometry import MeshAnalysis, Tensor, Vector
 from .orientation_animation import multiply
@@ -33,6 +34,7 @@ EPS = 1e-10
 DEFAULT_ROW_CENTER_M = 0.01244
 DEFAULT_NOZZLE_SPACING_M = 0.02488
 DEFAULT_OFFSET_INSET_FRACTION = 0.10
+CIRCULAR_RADIUS_TOLERANCE = 0.02
 
 
 def _vector(values) -> Vector:
@@ -318,6 +320,21 @@ def quaternion_matrix(quaternion) -> np.ndarray:
 
 
 @dataclass(frozen=True)
+class CircularEnd:
+    axis_index: int
+    position_m: float
+    center_m: tuple[float, float]
+    radius_m: float
+
+    def rim_vertices(self, vertices, tolerance):
+        axial = np.abs(vertices[:, self.axis_index] - self.position_m)
+        plane = np.delete(vertices, self.axis_index, axis=1)
+        radial = np.linalg.norm(plane - self.center_m, axis=1)
+        radial_error = np.abs(radial - self.radius_m)
+        return (axial <= tolerance) & (radial_error <= CIRCULAR_RADIUS_TOLERANCE * self.radius_m)
+
+
+@dataclass(frozen=True)
 class OrientedBody:
     vertices: np.ndarray
     faces: np.ndarray
@@ -330,10 +347,7 @@ class OrientedBody:
         if normal_axis in self._silhouettes:
             return self._silhouettes[normal_axis]
         columns = [i for i in range(3) if i != "xyz".index(normal_axis)]
-        triangles = self.vertices[self.faces][:, :, columns]
-        first, second = triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0]
-        projected_area = first[:, 0] * second[:, 1] - first[:, 1] * second[:, 0]
-        triangles = triangles[np.abs(projected_area) > 1e-18]
+        triangles = _projected_triangles(self.vertices[self.faces], columns)
         if not len(triangles):
             raise ValueError("Keine projizierte Bauteilfläche verfügbar.")
         shape = union_all(polygons(triangles))
@@ -341,6 +355,63 @@ class OrientedBody:
             raise ValueError("Projizierte Bauteilfläche ist ungültig.")
         self._silhouettes[normal_axis] = shape
         return shape
+
+    @cached_property
+    def circular_ends(self) -> tuple[CircularEnd, ...]:
+        """Find a common axis from actual planar ends, independently of the filename."""
+        if not len(self.faces) or self.faces.min() < 0 or self.faces.max() >= len(self.vertices):
+            return ()
+        low, high = self.vertices.min(axis=0), self.vertices.max(axis=0)
+        tolerance = max(1e-12, float(max(high - low)) * 1e-8)
+        triangles = self.vertices[self.faces]
+        ends = []
+        for axis_index in range(3):
+            columns = [i for i in range(3) if i != axis_index]
+            for position in (low[axis_index], high[axis_index]):
+                planar = np.all(np.abs(triangles[:, :, axis_index] - position) <= tolerance, axis=1)
+                projected = _projected_triangles(triangles[planar], columns)
+                if not len(projected):
+                    continue
+                try:
+                    cap = union_all(polygons(projected))
+                except GEOSException:
+                    continue
+                if not cap.is_valid:
+                    continue
+                parts = cap.geoms if cap.geom_type == "MultiPolygon" else (cap,)
+                # The outer rim establishes the contact geometry even on a drilled end.
+                outlines = [Polygon(part.exterior) for part in parts if part.geom_type == "Polygon"]
+                circles = []
+                for outline in outlines:
+                    circle = _circular_outline(outline)
+                    if circle is not None:
+                        circles.append(circle)
+                if not circles and len(outlines) > 1:
+                    # Check the combined cap where rotation leaves numerical seams.
+                    circle = _circular_outline(union_all(outlines))
+                    if circle is not None:
+                        circles.append(circle)
+                ends.extend(
+                    CircularEnd(axis_index, float(position), center, radius)
+                    for center, radius in circles
+                )
+        if not ends:
+            return ()
+        first = ends[0]
+        for end in ends[1:]:
+            center_tolerance = CIRCULAR_RADIUS_TOLERANCE * max(end.radius_m, first.radius_m)
+            if end.axis_index != first.axis_index or math.dist(end.center_m, first.center_m) > (
+                center_tolerance
+            ):
+                return ()
+        return tuple(ends)
+
+
+def _projected_triangles(triangles, columns):
+    projected = triangles[:, :, columns]
+    first, second = projected[:, 1] - projected[:, 0], projected[:, 2] - projected[:, 0]
+    twice_area = first[:, 0] * second[:, 1] - first[:, 1] * second[:, 0]
+    return projected[np.abs(twice_area) > 1e-18]
 
 
 def orient_body(analysis: MeshAnalysis, context: dict) -> OrientedBody:
@@ -360,7 +431,7 @@ def orient_body(analysis: MeshAnalysis, context: dict) -> OrientedBody:
 @dataclass(frozen=True)
 class TippingMechanics:
     pivot_m: Vector
-    edge_m: tuple[Vector, Vector]
+    edge_m: tuple[Vector, Vector] | None
     inertia_axis_kg_m2: float
     delta_h_m: float
     tipping_angle_deg: float
@@ -370,6 +441,8 @@ def tipping_mechanics(
     body: OrientedBody, turn: Turn, mount: NozzleMount, config: ModelConfiguration
 ) -> TippingMechanics:
     """Find the pivot, energy barrier and inertia for the requested rotation."""
+    if body.circular_ends and "xyz"[body.circular_ends[0].axis_index] == turn.axis:
+        raise ValueError("Drehung um die Längsachse des runden Bauteils gesperrt.")
     pivot, edge_end = _contact_edge(body, turn, mount, config.contact_tolerance_m)
     axis = turn.direction
     center_offset = body.center - pivot
@@ -383,7 +456,8 @@ def tipping_mechanics(
 
     tipping_angle = math.atan2(tangential_component, vertical_component) % (2 * math.pi)
     if tipping_angle > math.radians(abs(turn.signed_angle_deg)) + 1e-7:
-        raise ValueError("Die vorgesehene Drehung erreicht den Kipppunkt an dieser Kante nicht.")
+        support = "diesem Kontaktpunkt" if edge_end is None else "dieser Kante"
+        raise ValueError(f"Die vorgesehene Drehung erreicht den Kipppunkt an {support} nicht.")
     height_gain = vertical_component * (
         math.cos(tipping_angle) - 1
     ) + tangential_component * math.sin(tipping_angle)
@@ -398,7 +472,7 @@ def tipping_mechanics(
         raise ValueError("Ungültiges Trägheitsmoment um die Kippkante.")
     return TippingMechanics(
         pivot_m=_vector(pivot),
-        edge_m=(_vector(pivot), _vector(edge_end)),
+        edge_m=(_vector(pivot), _vector(edge_end)) if edge_end is not None else None,
         inertia_axis_kg_m2=inertia,
         delta_h_m=height_gain,
         tipping_angle_deg=math.degrees(tipping_angle),
@@ -406,15 +480,22 @@ def tipping_mechanics(
 
 
 def _contact_edge(body, turn, mount, tolerance):
-    """Select the straight contact edge on the side required by the turn."""
+    """Select the straight edge or round contact point on the required side."""
     axis_index, normal_index = "xyz".index(turn.axis), "xyz".index(mount.normal_axis)
     transverse = next(i for i in range(3) if i not in (axis_index, normal_index))
     normal = np.eye(3)[normal_index]
     axis = turn.direction
     contact = body.vertices[np.abs(body.vertices[:, normal_index]) <= tolerance]
     coefficient = float(np.dot(np.cross(np.eye(3)[transverse], normal), axis))
-    bound = contact[:, transverse].min() if coefficient > 0 else contact[:, transverse].max()
+    coordinate = contact[:, transverse]
+    extreme = coordinate.argmin() if coefficient > 0 else coordinate.argmax()
+    bound = coordinate[extreme]
     edge = contact[np.abs(contact[:, transverse] - bound) <= tolerance]
+    for circular_end in body.circular_ends:
+        if _is_round_contact(circular_end, contact, edge, normal_index, axis_index, tolerance):
+            pivot = contact[extreme].copy()
+            pivot[normal_index] = 0.0
+            return pivot, None
     lo, hi = edge[:, axis_index].min(), edge[:, axis_index].max()
     if hi - lo <= tolerance:
         raise ValueError("Keine eindeutige geradlinige Kontakt-/Kippkante entlang der Kippachse.")
@@ -423,6 +504,20 @@ def _contact_edge(body, turn, mount, tolerance):
     end = pivot.copy()
     end[axis_index] = hi
     return pivot, end
+
+
+def _is_round_contact(end, contact, edge, normal_index, axis_index, tolerance):
+    if end.axis_index == normal_index:
+        return bool(end.rim_vertices(edge, tolerance).all())
+    # On a lying cylinder the round cap establishes the mantle's support line.
+    # The pivot can be at the other end of that line, e.g. at the top of a round foot.
+    rim = contact[end.rim_vertices(contact, tolerance), axis_index]
+    if not len(rim):
+        return False
+    along_axis = edge[:, axis_index]
+    return bool(
+        (along_axis >= rim.min() - tolerance).all() and (along_axis <= rim.max() + tolerance).all()
+    )
 
 
 def _check_support_clearance(vertices, pivot, axis, tipping_angle, tolerance):
@@ -454,7 +549,7 @@ class ImpactSolution:
     offset_m: float
     weights: tuple[float, ...]
     points_m: tuple[Vector, ...]
-    lever_arm_m: float
+    lever_arm_m: float | None
     area_eff_m2: float
     jet_radius_m: float
     center_offsets_m: tuple[Vector, ...]
@@ -470,6 +565,7 @@ class ImpactSolution:
     offset_strategy: OffsetStrategy = "fixed"
     offset_inset_fraction: float = 0.0
     allowed_x_intervals_m: tuple[tuple[tuple[float, float], ...], ...] = ()
+    offset_length_m: float | None = None
 
 
 def jet_overlap_fractions(shape, centers, radius_m: float) -> tuple[float, ...]:
@@ -559,10 +655,27 @@ class OffsetEstimator(Protocol):
 class AutomaticOffsetEstimator:
     def estimate(self, body, turn, mount, mechanics, config):
         """Place the nozzle row, select an offset and report its jet contributions."""
+        shape = body.silhouette(mount.normal_axis)
+        longitudinal_cylinder = (
+            body.circular_ends
+            and body.circular_ends[0].axis_index == 0
+            and _is_rectangular_outline(shape)
+        )
+        use_length = turn.axis != "x" and (_is_circular_outline(shape) or longitudinal_cylinder)
+        return self._estimate(body, turn, mount, mechanics, config, shape, use_length)
+
+    def estimate_cylinder(self, body, turn, mount, config):
+        """Retain the offset for a circular end or a cylinder lying along X."""
+        shape = body.silhouette(mount.normal_axis)
+        if not _is_circular_outline(shape):
+            if not _is_rectangular_outline(shape) or not _is_circular_outline(body.silhouette("x")):
+                return None
+        return self._estimate(body, turn, mount, None, config, shape, turn.axis != "x")
+
+    def _estimate(self, body, turn, mount, mechanics, config, shape, use_length):
         group = nozzle_group(mount, config)
         radius = config.jet_radius_m
         clearance = radius + config.margin_m
-        shape = body.silhouette(mount.normal_axis)
         # A tiny conservative allowance also bounds GEOS's polygonal arc approximation.
         safe_area = shape.buffer(-clearance / math.cos(math.pi / 512), quad_segs=128)
         if safe_area.is_empty:
@@ -594,17 +707,31 @@ class AutomaticOffsetEstimator:
         opening_ids = tuple(
             (m.nozzle_index, opening + 1) for m in group for opening in range(config.opening_count)
         )
-        intervals = _safe_x_intervals(
-            safe_area, locations, shape.bounds, reserve, fraction=fraction
-        )
-        boundaries = _offset_boundaries(bases, intervals)
-        if not boundaries:
-            raise ValueError(
-                "Keine Öffnung trifft bei dieser Reihenlage vollständig mit Randabstand "
-                "und Offsetreserve auf das Bauteil."
+        if use_length:
+            # The reserve is applied to the projected length, once. At the resulting
+            # offset the physical clearance is checked against the real silhouette.
+            length = shape.bounds[2] - shape.bounds[0]
+            remaining = length - 2 * clearance
+            inset = fraction * remaining if relative else reserve
+            if remaining < 0 or remaining < 2 * inset:
+                raise ValueError("Bauteillänge ist für Randabstand und Offsetreserve zu klein.")
+            front_offset = clearance + inset
+            # With +Z / +Y jets, rotations +Y / -Z require a hit towards the rear.
+            use_rear = (mount.normal_axis == "z") == (turn.signed_angle_deg > 0)
+            offset = length - front_offset if use_rear else front_offset
+            intervals = _safe_x_intervals(safe_area, locations, shape.bounds, 0)
+        else:
+            length = None
+            intervals = _safe_x_intervals(
+                safe_area, locations, shape.bounds, reserve, fraction=fraction
             )
+            boundaries = _offset_boundaries(bases, intervals)
+            if not boundaries:
+                raise ValueError(
+                    "Keine Öffnung trifft bei dieser Reihenlage vollständig mit Randabstand "
+                    "und Offsetreserve auf das Bauteil."
+                )
         axis, normal = turn.direction, np.eye(3)["xyz".index(mount.normal_axis)]
-        pivot = np.array(mechanics.pivot_m)
         boundary = shape.boundary
         center = (body.vertices.min(axis=0) + body.vertices.max(axis=0)) / 2
         rings = _rings(shape)
@@ -633,15 +760,18 @@ class AutomaticOffsetEstimator:
                 weight if nozzle in active_nozzles else 0.0
                 for (nozzle, _), weight in zip(opening_ids, geometric_weights, strict=True)
             )
-            levers = np.cross(points - pivot, normal) @ axis
             weight_sum = sum(weights)
-            contributing_levers = levers[np.asarray(weights) > 0]
-            if not weight_sum:
-                lever = 0.0
-            elif np.all(contributing_levers == contributing_levers[0]):
-                lever = float(contributing_levers[0])
-            else:
-                lever = float(np.dot(weights, levers) / weight_sum)
+            lever, lever_arms = None, ()
+            if mechanics is not None:
+                levers = np.cross(points - mechanics.pivot_m, normal) @ axis
+                lever_arms = tuple(map(float, levers))
+                contributing_levers = levers[np.asarray(weights) > 0]
+                if not weight_sum:
+                    lever = 0.0
+                elif np.all(contributing_levers == contributing_levers[0]):
+                    lever = float(contributing_levers[0])
+                else:
+                    lever = float(np.dot(weights, levers) / weight_sum)
             return ImpactSolution(
                 offset_m=float(offset),
                 weights=weights,
@@ -657,21 +787,57 @@ class AutomaticOffsetEstimator:
                 active_nozzles=active_nozzles,
                 opening_ids=opening_ids,
                 geometric_weights=geometric_weights,
-                lever_arms_m=tuple(map(float, levers)),
+                lever_arms_m=lever_arms,
                 offset_safety_m=reserve,
                 offset_strategy="relative" if relative else "fixed",
                 offset_inset_fraction=fraction,
                 allowed_x_intervals_m=tuple(intervals),
+                offset_length_m=length,
             )
 
-        if along_x:
-            offset = _centered_offset(boundaries, evaluate)
-        else:
-            offset = _outermost_offset(boundaries, evaluate)
+        if not use_length:
+            offset = (
+                _centered_offset(boundaries, evaluate)
+                if along_x
+                else _outermost_offset(boundaries, evaluate)
+            )
         impact = evaluate(offset)
-        if impact.lever_arm_m <= EPS or not any(impact.weights):
+        if (
+            not use_length
+            and mechanics is not None
+            and (impact.lever_arm_m <= EPS or not any(impact.weights))
+        ):
             raise ValueError("Strahlen erzeugen kein positives Kippmoment in Zielrichtung.")
         return impact
+
+
+def _is_circular_outline(shape):
+    return _circular_outline(shape) is not None
+
+
+def _is_rectangular_outline(shape):
+    xmin, ymin, xmax, ymax = shape.bounds
+    return math.isclose(shape.area, (xmax - xmin) * (ymax - ymin), rel_tol=1e-6)
+
+
+def _circular_outline(shape):
+    """Recognize a disk from its STL outline, allowing for the faceting of a circle."""
+    if shape.is_empty:
+        return None
+    xmin, ymin, xmax, ymax = shape.bounds
+    radius = (xmax - xmin + ymax - ymin) / 4
+    if shape.area < 0.95 * math.pi * radius**2:
+        return None
+    hull = shape.convex_hull
+    # A rotated cap can have tiny numerical seams between its projected triangles.
+    # Compare areas before examining the hull so that holes and gaps stay detectable.
+    if hull.geom_type != "Polygon" or not math.isclose(shape.area, hull.area, rel_tol=1e-6):
+        return None
+    center = ((xmax + xmin) / 2, (ymax + ymin) / 2)
+    radii = np.linalg.norm(np.asarray(hull.exterior.coords) - center, axis=1)
+    if np.all(np.abs(radii - radius) <= CIRCULAR_RADIUS_TOLERANCE * radius):
+        return center, radius
+    return None
 
 
 def _safe_x_intervals(safe_area, locations, bounds, reserve, *, fraction=0.0):
@@ -839,7 +1005,12 @@ class AnalyticalPressureModel:
             raise ValueError(
                 "Masse, Trägheitsmoment und Energiebarriere müssen positiv und endlich sein."
             )
-        if not math.isfinite(pulse_ms) or pulse_ms <= 0 or impact.lever_arm_m <= 0:
+        if (
+            not math.isfinite(pulse_ms)
+            or pulse_ms <= 0
+            or impact.lever_arm_m is None
+            or impact.lever_arm_m <= 0
+        ):
             raise ValueError("Impulsdauer und Hebelarm müssen positiv sein.")
         pulse_seconds = pulse_ms / 1000
         force_n = math.sqrt(
@@ -950,7 +1121,33 @@ class AnalyticalModel:
                     continue
                 if body is None:
                     body = orient_body(analysis, context)
-                mechanics = tipping_mechanics(body, turn, mount, config)
+                try:
+                    mechanics = tipping_mechanics(body, turn, mount, config)
+                except ValueError as exc:
+                    if setup_only or not isinstance(self.offset, AutomaticOffsetEstimator):
+                        raise
+                    try:
+                        impact = self.offset.estimate_cylinder(body, turn, mount, config)
+                    except ValueError as offset_error:
+                        raise ValueError(
+                            f"{exc} Zylinder-Offset nicht verfügbar: {offset_error}"
+                        ) from offset_error
+                    if impact is None:
+                        raise
+                    message = f"Zylinder-Offset berechnet. Druck nicht verfügbar: {exc}"
+                    if not impact.active_nozzles:
+                        message += " Keine Düse mit Volltreffer am berechneten Offset."
+                    results.append(
+                        CandidateResult(
+                            mount=mount,
+                            turn=turn,
+                            pulse_ms=pulse_ms,
+                            status="blocked",
+                            message=message,
+                            impact=impact,
+                        )
+                    )
+                    continue
                 impact = self.offset.estimate(body, turn, mount, mechanics, config)
                 setup = dict(
                     mount=mount,
@@ -961,6 +1158,16 @@ class AnalyticalModel:
                     center_m=_vector(body.center),
                     inertia_cm_kg_m2=_tensor(body.inertia),
                 )
+                if impact.offset_length_m is not None and (
+                    not impact.active_nozzles or impact.lever_arm_m <= EPS
+                ):
+                    reason = (
+                        "Keine Düse mit Volltreffer am berechneten Offset."
+                        if not impact.active_nozzles
+                        else "Strahlen erzeugen kein positives Kippmoment in Zielrichtung."
+                    )
+                    results.append(CandidateResult(status="blocked", message=reason, **setup))
+                    continue
                 if setup_only:
                     results.append(
                         CandidateResult(status="ready", message="Aufbau bereit", **setup)
