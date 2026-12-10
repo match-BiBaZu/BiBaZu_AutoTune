@@ -376,6 +376,7 @@ def test_model_picker_filters_sorts_and_preserves_selection_on_reload(
         name="Flipmodell · Ordinaler Gaußprozess",
     )
     write_model(tmp_path / "legacy", GP_MODEL_KIND)
+    write_model(tmp_path / "one-layer", "mlp_classifier", "2026-03-01T15:00:00+00:00", 600)
     write_model(tmp_path / ".training-staging", GP_MODEL_KIND, "2026-12-01T15:00:00+00:00", 1500)
     invalid = tmp_path / "invalid"
     invalid.mkdir()

@@ -86,6 +86,8 @@ def read_catalog(directory):
             continue
         try:
             metadata = read_metadata(path)
+            if metadata.get("model_kind") == "mlp_classifier":
+                continue  # Retired one-layer MLP exports are no longer selectable.
             approach = MODEL_APPROACH_LABELS.get(model_approach(metadata))
         except FileNotFoundError:
             continue
