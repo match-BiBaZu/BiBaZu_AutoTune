@@ -20,6 +20,8 @@ DEEP_MLP_MODEL_KIND = "deep_mlp_classifier"
 FOUR_LAYER_MLP_MODEL_KIND = "four_layer_mlp_classifier"
 ORDINAL_MLP_MODEL_KIND = "ordinal_mlp_classifier"
 RESIDUAL_GP_MODEL_KIND = "residual_gp_ovr_classifier"
+RESIDUAL_MLP_MODEL_KIND = "residual_mlp_classifier"
+RESIDUAL_MODEL_KINDS = frozenset((RESIDUAL_GP_MODEL_KIND, RESIDUAL_MLP_MODEL_KIND))
 PHYSICS_INFORMED_FEATURES = "physics_informed_features"
 PHYSICS_INFORMED_FEATURES_LABEL = "Physics-Informed Features"
 RESIDUAL_LEARNING = "residual_learning"
@@ -32,6 +34,7 @@ FLIP_MODEL_LABELS = {
     FOUR_LAYER_MLP_MODEL_KIND: "Neuronales Netzwerk (MLP, 4 Schichten)",
     ORDINAL_MLP_MODEL_KIND: "Neuronales Netzwerk (Ordinales MLP)",
     RESIDUAL_GP_MODEL_KIND: "Residual-Gaußprozess (OvR)",
+    RESIDUAL_MLP_MODEL_KIND: "Residual-MLP (2 Schichten)",
 }
 MODEL_APPROACH_BY_KIND = {
     GP_MODEL_KIND: PHYSICS_INFORMED_FEATURES,
@@ -41,6 +44,7 @@ MODEL_APPROACH_BY_KIND = {
     FOUR_LAYER_MLP_MODEL_KIND: PHYSICS_INFORMED_FEATURES,
     ORDINAL_MLP_MODEL_KIND: PHYSICS_INFORMED_FEATURES,
     RESIDUAL_GP_MODEL_KIND: RESIDUAL_LEARNING,
+    RESIDUAL_MLP_MODEL_KIND: RESIDUAL_LEARNING,
 }
 MODEL_APPROACH_LABELS = {
     PHYSICS_INFORMED_FEATURES: PHYSICS_INFORMED_FEATURES_LABEL,
@@ -71,6 +75,9 @@ TRUSTED_TYPES_BY_KIND = {
     RESIDUAL_GP_MODEL_KIND: (
         "bibazu_autotune.ml.residual_learning.gaussian_process.ResidualGaussianProcessClassifier",
         *GP_KERNEL_TYPES,
+    ),
+    RESIDUAL_MLP_MODEL_KIND: (
+        "bibazu_autotune.ml.residual_learning.neural_network.ResidualMLPClassifier",
     ),
 }
 
@@ -108,7 +115,7 @@ def model_approach(metadata):
 
 def _model_features(model_kind, feature_version):
     columns = feature_list(feature_version)
-    if (model_kind == RESIDUAL_GP_MODEL_KIND) != (feature_version in BASE_VERSION_BY_RESIDUAL):
+    if (model_kind in RESIDUAL_MODEL_KINDS) != (feature_version in BASE_VERSION_BY_RESIDUAL):
         raise ValueError("Modelltyp und Merkmalsatz passen nicht zusammen.")
     return columns
 
@@ -155,6 +162,8 @@ def save_model(
         "classes": classes,
         "libraries": library_versions(),
     }
+    if model_kind == RESIDUAL_MLP_MODEL_KIND:
+        metadata["prior_weight"] = float(estimator.prior_weight)
     with TemporaryDirectory(prefix=".training-", dir=directory) as staging:
         bundle = Path(staging) / "bundle"
         bundle.mkdir()
@@ -244,10 +253,23 @@ def load_model(directory):
         or getattr(estimator, "n_features_in_", None) != len(columns)
     ):
         raise ValueError("Der geladene Klassifikator passt nicht zum Flipmodell.")
+    if model_kind == RESIDUAL_MLP_MODEL_KIND:
+        weight = metadata.get("prior_weight")
+        if (
+            type(weight) not in (int, float)
+            or not 0 <= weight <= 1
+            or weight != estimator.prior_weight
+        ):
+            raise ValueError("Ungültiges Physikgewicht in der Modelldatei.")
     return FlipModel(estimator, metadata, bounds)
 
 
 def _matches_model_kind(estimator, model_kind):
+    if model_kind == RESIDUAL_MLP_MODEL_KIND:
+        from .residual_learning.neural_network import ResidualMLPClassifier
+
+        return type(estimator) is ResidualMLPClassifier
+
     if model_kind == RESIDUAL_GP_MODEL_KIND:
         from .residual_learning.gaussian_process import ResidualGaussianProcessClassifier
 

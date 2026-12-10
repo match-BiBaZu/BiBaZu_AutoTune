@@ -10,7 +10,7 @@ from bibazu_autotune.ml.artifacts import (
     load_model,
     save_model,
 )
-from bibazu_autotune.ml.features import RESIDUAL_VERSION, FeatureContext
+from bibazu_autotune.ml.features import RESIDUAL_FILL_VERSION, RESIDUAL_VERSION, FeatureContext
 from bibazu_autotune.ml.grid_heatmap import point_summary
 from bibazu_autotune.ml.search import GridRange, score_grid
 
@@ -123,3 +123,37 @@ def test_binary_residual_probit_with_observed_classes(residual_ml, context, clas
     assert tuple(model.classes_) == classes
     np.testing.assert_allclose(model.predict_proba(features).sum(axis=1), 1)
     assert tuple(model.predict(features[[2, -3]])) == classes
+
+
+@pytest.mark.parametrize(
+    "classes,version,weight",
+    [
+        (FLIP_CLASSES, RESIDUAL_VERSION, 1),
+        (FLIP_CLASSES, RESIDUAL_VERSION, 0.5),
+        (FLIP_CLASSES[:2], RESIDUAL_FILL_VERSION, 0),
+        (FLIP_CLASSES[1:], RESIDUAL_VERSION, 0.5),
+    ],
+)
+def test_residual_mlp_learns_corrections_to_weighted_prior(
+    residual_ml, context, classes, version, weight
+):
+    from bibazu_autotune.ml.residual_learning.neural_network import ResidualMLPClassifier
+    from bibazu_autotune.ml.residual_learning.prior import physical_probabilities
+
+    pressures = np.arange(500, 5501, 100)
+    features = residual_rows(context, pressures)
+    if version == RESIDUAL_FILL_VERSION:
+        features = np.column_stack((features[:, :-1], np.ones((len(features), 8)), features[:, -1]))
+    thresholds = (2200, 4200) if len(classes) == 3 else (2200,)
+    labels = np.asarray(classes)[np.digitize(pressures, thresholds)]
+    model = ResidualMLPClassifier(prior_weight=weight).fit(features, labels)
+    assert tuple(model.classes_) == classes
+    np.testing.assert_array_equal(model.predict(features[[0, -1]]), labels[[0, -1]])
+    assert model.weights_[0].shape[1] == 32
+    assert model.weights_[1].shape[1] == 16
+    np.testing.assert_allclose(model.predict_proba(features).sum(axis=1), 1)
+
+    model.weights_[-1].fill(0)
+    prior = physical_probabilities(pressures, features[:, -1], classes) ** weight
+    expected = prior / prior.sum(axis=1, keepdims=True)
+    np.testing.assert_allclose(model.predict_proba(features), expected)

@@ -11,22 +11,7 @@ from sklearn.utils.validation import check_is_fitted, validate_data
 from ..artifacts import FLIP_CLASSES
 from ..features import RESIDUAL_FILL_VERSION, RESIDUAL_VERSION, feature_list
 from ..probit import laplace_posterior, latent_moments
-
-
-def physical_probabilities(pressure_mbar, reference_sps_mbar, classes):
-    """Map the first-edge prior to the observed final outcome classes in order."""
-    z = 2 * np.tanh((pressure_mbar - reference_sps_mbar) / 1000)
-    if len(classes) == 3:
-        crossed = ndtr(z)
-        return np.column_stack((ndtr(-z), 0.98 * crossed, 0.02 * crossed))
-    if "not_flipped" in classes:
-        return np.column_stack((ndtr(-z), ndtr(z)))
-    return np.full((len(z), 2), 0.5)
-
-
-def _kernel_inputs(X):
-    # The gauge pressure and scaled SPS reference are reserved for the physical mean.
-    return np.delete(X[:, :-1], 2, axis=1)
+from .prior import physical_probabilities, residual_inputs
 
 
 def _fit_submodel(kernel, X, positive, prior):
@@ -80,7 +65,7 @@ class ResidualGaussianProcessClassifier(ClassifierMixin, BaseEstimator):
         )
         prior = self._prior(X, classes)
         scaler = StandardScaler()
-        X_train = scaler.fit_transform(_kernel_inputs(X))
+        X_train = scaler.fit_transform(residual_inputs(X))
         kernel = ConstantKernel(1.0, (0.01, 100)) * RBF(1.0, (0.1, 100))
         submodels = [_fit_submodel(kernel, X_train, y == classes[i], prior[:, i]) for i in indices]
         self.classes_ = classes
@@ -94,7 +79,7 @@ class ResidualGaussianProcessClassifier(ClassifierMixin, BaseEstimator):
         check_is_fitted(self, "submodels_")
         X = validate_data(self, X, reset=False, dtype=np.float64)
         prior = self._prior(X, self.classes_)
-        scaled = self.scaler_.transform(_kernel_inputs(X))
+        scaled = self.scaler_.transform(residual_inputs(X))
         probits = []
         for i, submodel in zip(self.class_indices_, self.submodels_, strict=True):
             kernel, coefficients, sqrt_curvature, factor = submodel
