@@ -114,6 +114,100 @@ def test_grouped_choice_retains_source_group_and_member_context(tmp_path, qt):
     assert restored.transition.member_context["source_member_ids"] == ["a"]
 
 
+def individual_roadmap_payload():
+    payload = roadmap_payload()
+    groups = {10: [5, 6], 20: [1], 30: [0, 2]}
+    by_pose = {pose: group for group, ids in groups.items() for pose in ids}
+    quaternion = [0, 0, 0, 1]
+    payload["nodes"] = [
+        {"node_id": pose, "pose_ids": [pose], "source_pose_ids": [str(pose)], "kind": "robust"}
+        for pose in by_pose
+    ]
+    payload["member_states"] = [
+        {"member_id": str(pose), "group_id": group, "retained": True, "quaternion_xyzw": quaternion}
+        for pose, group in by_pose.items()
+    ]
+
+    def choice(edge_id, source, target):
+        source_group, target_group = by_pose[source], by_pose[target]
+        return {
+            "edge_id": edge_id,
+            "source": source,
+            "target": target,
+            "source_group_id": source_group,
+            "target_group_id": target_group,
+            "source_group_key": f"g{source_group}",
+            "target_group_key": f"g{target_group}",
+            "source_pose_specific": True,
+            "applicable_source_pose_ids": [source],
+            "accepted_target_pose_ids": groups[target_group],
+            "source_member_ids": [str(source)],
+            "possible_target_member_ids": [str(target)],
+            "transition_kind": "group_transfer",
+            "actuation": "group_reorientation",
+            "display_name": "X +90°",
+        }
+
+    first = choice("first", 5, 1)
+    second = choice("second", 1, 0)
+    route = dict(
+        choice("combined", 5, 0),
+        transition_kind="group_route",
+        component_edge_ids=["first", "second"],
+        actuation_count=2,
+    )
+    payload["consumer_export"] = {
+        "version": 3,
+        "planning_semantics": "pose_to_group",
+        "group_keys": {str(pose): f"g{group}" for pose, group in by_pose.items()},
+        "pose_groups": [
+            {"group_id": group, "group_key": f"g{group}", "pose_ids": ids}
+            for group, ids in groups.items()
+        ],
+        "calibration_choices": [first, second, route],
+        "execution_routes": [],
+    }
+    return payload
+
+
+@pytest.mark.parametrize("suffix", [".json", ".yaml"])
+def test_individual_roadmap_uses_exact_start_and_accepts_any_target_group_pose(
+    tmp_path, qt, suffix
+):
+    payload = individual_roadmap_payload()
+    path = tmp_path / f"individual{suffix}"
+    path.write_text(yaml.safe_dump(payload) if suffix == ".yaml" else json.dumps(payload), "utf-8")
+    document = load_roadmap_document(path)
+    assert not document.route_options(6, 2)
+    assert [edge.edge_id for edge in document.route_options(5, 0)] == ["combined"]
+    chooser = RoadmapTransitionDialog(document)
+    chooser._set_pose_selection(5, 2)
+    assert chooser.transition_table.rowCount() == 1
+    assert chooser.transition_table.item(0, 0).text() == "Pose 5 → Pose 1 → Group 30"
+    assert not chooser.group_coverage_checkbox.isHidden()
+    chooser.transition_table.selectRow(0)
+    chooser.group_coverage_checkbox.setChecked(True)
+    chooser._accept_selected_transition()
+    metadata = roadmap_transition_metadata(chooser.selected_transition)
+    assert metadata["calibrated_source_group_key"] == "g10"
+    assert metadata["member_context"]["applicable_source_pose_ids"] == [5]
+    assert metadata["member_context"]["accepted_target_pose_ids"] == [0, 2]
+    restored = selection_from_roadmap_transition_metadata(metadata)
+    assert [flip.edge_id for flip in restored.component_flips] == ["first", "second"]
+
+
+def test_individual_roadmap_rejects_an_unobserved_intermediate_pose(tmp_path):
+    payload = individual_roadmap_payload()
+    export = payload["consumer_export"]
+    export["group_keys"]["3"] = "g20"
+    export["pose_groups"][1]["pose_ids"].append(3)
+    payload["nodes"].append({"node_id": 3, "pose_ids": [3], "kind": "robust"})
+    path = tmp_path / "ambiguous.json"
+    path.write_text(json.dumps(payload), "utf-8")
+    with pytest.raises(ValueError, match="requires an exact pose after each intermediate step"):
+        load_roadmap_document(path)
+
+
 def test_multi_flip_context_preserves_each_component(tmp_path, qt):
     payload = roadmap_payload()
     payload["nodes"].append({"node_id": 1, "pose_ids": [1], "kind": "robust"})

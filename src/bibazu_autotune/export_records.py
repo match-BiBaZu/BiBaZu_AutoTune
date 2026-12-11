@@ -28,6 +28,8 @@ def group_evidence_details(record):
         "Geometry only; contact feasibility unverified.",
         "Execution requires an assigned profile calibrated for the source group.",
     ]
+    if record.get("source_pose_specific"):
+        lines.append(f"Applies to observed source pose {record['source']}.")
     if witnesses:
         lines += [
             f"Member witnesses: {len(witnesses)}",
@@ -113,16 +115,74 @@ def source_coverage(raw, allowed):
     return tuple(sorted(raw))
 
 
+def _individual_pose_groups(section, pose_ids):
+    groups = {group["group_key"]: group for group in section["pose_groups"]}
+    pose_to_group = {
+        str(pose_id): key for key, group in groups.items() for pose_id in group["pose_ids"]
+    }
+    if (
+        len(groups) != len(section["pose_groups"])
+        or sum(len(group["pose_ids"]) for group in groups.values()) != len(pose_ids)
+        or pose_to_group != section["group_keys"]
+        or set(pose_to_group) != {str(pose_id) for pose_id in pose_ids}
+    ):
+        raise ValueError("Invalid individual pose groups")
+    return groups
+
+
+def _validate_individual_choice(record, groups, source_node, exact_source):
+    source_group = groups.get(record.get("source_group_key"))
+    target_group = groups.get(record.get("target_group_key"))
+    if (
+        source_group is None
+        or target_group is None
+        or record["source"] not in source_group["pose_ids"]
+        or record["target"] not in target_group["pose_ids"]
+        or record["source_group_id"] != source_group["group_id"]
+        or record["target_group_id"] != target_group["group_id"]
+    ):
+        raise ValueError("Choice has an unknown source/target group identity")
+    applicable = [record["source"]] if exact_source else source_group["pose_ids"]
+    if (
+        record.get("applicable_source_pose_ids") != applicable
+        or record.get("accepted_target_pose_ids") != target_group["pose_ids"]
+    ):
+        raise ValueError("Choice has invalid pose applicability")
+    if not record.get("source_member_ids") or not record.get("possible_target_member_ids"):
+        raise ValueError("Choice requires explicit source and target members")
+    if exact_source and record["source_member_ids"] != source_node["source_pose_ids"]:
+        raise ValueError("Choice members disagree with its exact source pose")
+
+
+def _validate_exact_path(legs, source, target):
+    if (
+        legs[0]["source"] != source
+        or legs[-1]["target"] != target
+        or any(
+            previous["accepted_target_pose_ids"] != [following["source"]]
+            for previous, following in zip(legs, legs[1:], strict=False)
+        )
+    ):
+        raise ValueError("Path requires an exact pose after each intermediate step")
+
+
 def read_export(payload):
     """Check record shape and references, leaving geometric proofs to the producer."""
     section = payload.get("consumer_export", {})
-    if section and section.get("version") not in (1, 2):
-        raise ValueError("Unsupported consumer export version; upgrade the roadmap offline")
+    version = section.get("version")
+    if section and version not in (1, 2, 3):
+        raise ValueError(f"Unsupported roadmap consumer export version: {version}")
+    grouped = version in (2, 3)
+    planning_semantics = section.get("planning_semantics")
+    if version == 3 and planning_semantics not in ("pose_to_group", "group_union"):
+        raise ValueError("Unsupported version-three roadmap planning semantics")
+    exact_source = version == 3 and planning_semantics == "pose_to_group"
     states = payload.get("member_states", [])
     if not isinstance(states, list):
         raise ValueError("Member states must be a list")
-    groups = {
-        int(n.get("node_id", n.get("id"))) for n in payload.get("nodes", payload.get("poses", []))
+    nodes = {
+        int(n.get("node_id", n.get("id"))): n
+        for n in payload.get("nodes", payload.get("poses", []))
     }
     members = {s["member_id"]: s for s in states}
     if len(members) != len(states):
@@ -146,50 +206,56 @@ def read_export(payload):
         ]
     ids = set()
     group_keys = section.get("group_keys", {})
+    individual_groups = _individual_pose_groups(section, nodes) if version == 3 else {}
     for record in choices:
         key = record["edge_id"]
-        if (
-            not key
-            or key in ids
-            or record["source"] not in groups
-            or record["target"] not in groups
-        ):
+        if not key or key in ids or record["source"] not in nodes or record["target"] not in nodes:
             raise ValueError("Duplicate choice or unknown pose")
         ids.add(key)
         if record.get("directed", True) is not True:
             raise ValueError("Calibration choices must be directed")
         validate_commands(record.get("commands", []))
         if record.get("source_group_key") and (
-            section.get("version") != 2
+            not grouped
             or record["source_group_key"] != group_keys.get(str(record["source"]))
             or record.get("target_group_key") != group_keys.get(str(record["target"]))
         ):
             raise ValueError("Choice has an unknown source/target group identity")
+        if version == 3:
+            _validate_individual_choice(
+                record, individual_groups, nodes[record["source"]], exact_source
+            )
         for field, group in (
             ("source_member_ids", "source"),
             ("possible_target_member_ids", "target"),
         ):
+            group_id = record[f"{group}_group_id"] if version == 3 else record[group]
             for member in record.get(field, []):
                 if (
                     member not in members
                     or not members[member]["retained"]
-                    or members[member]["group_id"] != record[group]
+                    or members[member]["group_id"] != group_id
                 ):
                     raise ValueError("Choice references unknown/incompatible member")
     by_id = {record["edge_id"]: record for record in choices}
+    if exact_source:
+        for choice in choices:
+            legs = [by_id[key] for key in choice.get("component_edge_ids", [])]
+            if legs:
+                _validate_exact_path(legs, choice["source"], choice["target"])
     route_ids = set()
     for route in routes:
-        if section.get("version") == 2 and (
+        if grouped and (
             not route.get("group_semantics")
             or not isinstance(route.get("tie_breaker"), str)
             or not route["tie_breaker"]
         ):
-            raise ValueError("Version-two execution requires explicit group semantics and ordering")
+            raise ValueError("Grouped execution requires explicit group semantics and ordering")
         key = route["route_id"]
         if not key or key in route_ids:
             raise ValueError("Duplicate execution route ID")
         route_ids.add(key)
-        if route["source"] not in groups or route["target"] not in groups:
+        if route["source"] not in nodes or route["target"] not in nodes:
             raise ValueError("Route references unknown pose")
         if not route.get("profile_edge_ids") or any(
             key not in ids for key in route["profile_edge_ids"]
@@ -200,7 +266,7 @@ def read_export(payload):
         priority = route.get("priority")
         if (
             not isinstance(priority, list)
-            or (section.get("version") == 1 and len(priority) != 2)
+            or (version == 1 and len(priority) != 2)
             or not priority
             or any(type(v) not in (int, float) or not math.isfinite(v) or v < 0 for v in priority)
         ):
@@ -216,11 +282,16 @@ def read_export(payload):
                 raise ValueError("Execution route endpoint references disagree")
             if route.get("group_semantics"):
                 if (
-                    section.get("version") != 2
+                    not grouped
                     or not choice.get("source_group_key")
                     or (step.get("required_source_group_key") != choice["source_group_key"])
                 ):
                     raise ValueError("Execution route group coverage requirements disagree")
+                if exact_source and (
+                    step.get("required_source_pose_ids") != choice["applicable_source_pose_ids"]
+                    or step.get("possible_target_pose_ids") != choice["accepted_target_pose_ids"]
+                ):
+                    raise ValueError("Execution step pose applicability disagrees with its choice")
                 current = choice["target"]
                 continue
             for field, group in (
@@ -236,4 +307,12 @@ def read_export(payload):
             current = choice["target"]
         if current != route["target"]:
             raise ValueError("Execution route target references disagree")
+        if exact_source:
+            legs = [by_id[key] for key in route["profile_edge_ids"]]
+            _validate_exact_path(legs, route["source"], route["target"])
+            if (
+                route.get("applicable_source_pose_ids") != legs[0]["applicable_source_pose_ids"]
+                or route.get("accepted_target_pose_ids") != legs[-1]["accepted_target_pose_ids"]
+            ):
+                raise ValueError("Execution route pose applicability disagrees with its choices")
     return tuple(states), tuple(choices), tuple(routes)

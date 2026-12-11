@@ -130,8 +130,12 @@ class RoadmapDocument:
     consumer_export_version: int = 1
 
     @property
+    def uses_group_calibration(self) -> bool:
+        return self.consumer_export_version in (2, 3)
+
+    @property
     def overview_transitions(self):
-        if self.consumer_export_version == 2:
+        if self.uses_group_calibration:
             pairs = {}
             for edge in sorted(self.transitions, key=lambda e: (e.preference_cost, e.edge_id)):
                 if edge.transition_kind == "group_transfer":
@@ -155,18 +159,31 @@ class RoadmapDocument:
         raise KeyError(pose_id)
 
     def route_options(self, start, target):
-        choices = tuple(
+        choices = (
             e
             for e in self.transitions
-            if e.calibratable
-            and e.source_pose_id == start
-            and e.target_pose_id == target
-            and (self.consumer_export_version != 2 or e.source_group_key)
+            if e.calibratable and (not self.uses_group_calibration or e.source_group_key)
         )
-        return (
-            tuple(sorted(choices, key=lambda e: (e.preference_cost, e.edge_id)))
-            if self.consumer_export_version == 2
-            else choices
+        if self.consumer_export_version == 3:
+            matching = (
+                e
+                for e in choices
+                if start in e.member_context["applicable_source_pose_ids"]
+                and target in e.member_context["accepted_target_pose_ids"]
+            )
+        else:
+            matching = (
+                e for e in choices if e.source_pose_id == start and e.target_pose_id == target
+            )
+        return tuple(
+            sorted(
+                matching,
+                key=lambda e: (
+                    (e.preference_cost, e.edge_id)
+                    if self.uses_group_calibration
+                    else (e.flip_count, e.edge_id)
+                ),
+            )
         )
 
 
@@ -577,8 +594,19 @@ def load_roadmap_document(path: str | Path) -> RoadmapDocument:
         )
 
     states, records, routes = read_export(payload)
+    export_version = payload.get("consumer_export", {}).get("version", 1)
     by_id = {e.edge_id: e for e in transitions}
     by_id.update({r["edge_id"]: _exported_choice(r) for r in records})
+    if export_version == 3:
+        for r in records:
+            edge = by_id[r["edge_id"]]
+            if edge.component_edge_ids:
+                by_id[edge.edge_id] = replace(
+                    edge,
+                    via_pose_ids=tuple(
+                        by_id[edge_id].target_pose_id for edge_id in edge.component_edge_ids[:-1]
+                    ),
+                )
     transitions = list(by_id.values())
     mesh_source = str(payload.get("source", source.stem))
     part_name = str(
@@ -593,7 +621,7 @@ def load_roadmap_document(path: str | Path) -> RoadmapDocument:
         transitions=tuple(transitions),
         member_states=states,
         member_route_data=routes,
-        consumer_export_version=payload.get("consumer_export", {}).get("version", 1),
+        consumer_export_version=export_version,
     )
 
 
@@ -812,7 +840,7 @@ class RoadmapMap(QWidget):
             )
             painter.setPen(QPen(color, 2.4, Qt.PenStyle.SolidLine))
             painter.drawLine(round(start[0]), round(start[1]), round(end[0]), round(end[1]))
-            if self.document.consumer_export_version == 2:
+            if self.document.uses_group_calibration:
                 # Offset opposite directions and label the exported preferred command.
                 dx, dy = end[0] - start[0], end[1] - start[1]
                 length = math.hypot(dx, dy) or 1.0
@@ -916,7 +944,13 @@ class RoadmapTransitionDialog(QDialog):
             "They are ordered from one flip to multi-flip alternatives."
         )
         hint.setWordWrap(True)
-        if self.document.member_states:
+        if self.document.consumer_export_version == 3:
+            hint.setText(
+                "Choose an observed start pose and a pose in the desired target group. "
+                "The table shows the exported paths for that start pose and target group. "
+                "The preview shows one observed arrival pose in the target group."
+            )
+        elif self.document.member_states:
             hint.setText(
                 hint.text()
                 + " Transfers depend on the listed source members. Capture intervals describe "
@@ -975,7 +1009,7 @@ class RoadmapTransitionDialog(QDialog):
         self.command_preview.setVisible(False)
         layout.addWidget(self.command_preview)
         self.group_coverage_checkbox = QCheckBox("Calibrated for source group")
-        self.group_coverage_checkbox.setVisible(self.document.consumer_export_version == 2)
+        self.group_coverage_checkbox.setVisible(self.document.uses_group_calibration)
         layout.addWidget(self.group_coverage_checkbox)
         self.command_slider = QSlider(Qt.Orientation.Horizontal)
         self.command_slider.setRange(0, 1000)
@@ -987,7 +1021,7 @@ class RoadmapTransitionDialog(QDialog):
             "Explicitly tested source member IDs, comma separated; blank = calibration only"
         )
         self.coverage_edit.setVisible(
-            bool(self.document.member_states) and self.document.consumer_export_version != 2
+            bool(self.document.member_states) and not self.document.uses_group_calibration
         )
         layout.addWidget(self.coverage_edit)
 
@@ -1097,30 +1131,17 @@ class RoadmapTransitionDialog(QDialog):
         self.pose_selection_label.setText(
             f"Start: Pose {self.start_pose_id}    End: Pose {self.end_pose_id}"
         )
-        for route in self.document.route_options(self.start_pose_id, self.end_pose_id):
-            self._transitions_by_id.setdefault(route.edge_id, route)
         self._saved_profiles_by_edge = self._find_saved_profiles()
-        options = sorted(
-            (
-                item
-                for item in self._transitions_by_id.values()
-                if item.calibratable
-                and (self.document.consumer_export_version != 2 or item.source_group_key)
-                and item.source_pose_id == self.start_pose_id
-                and item.target_pose_id == self.end_pose_id
-            ),
-            key=lambda item: (
-                (item.preference_cost, item.edge_id)
-                if self.document.consumer_export_version == 2
-                else (item.flip_count, item.edge_id)
-            ),
-        )
+        options = self.document.route_options(self.start_pose_id, self.end_pose_id)
         if not options:
             self.path_hint.setText("No calibratable path was found for these two poses.")
             return
-        self.path_hint.setText(
-            f"{len(options)} path option(s), ordered by required reorientations."
+        ordering = (
+            "export preference"
+            if self.document.uses_group_calibration
+            else "required reorientations"
         )
+        self.path_hint.setText(f"{len(options)} path option(s), ordered by {ordering}.")
         for transition in options:
             self._add_transition_row(transition)
 
@@ -1172,10 +1193,21 @@ class RoadmapTransitionDialog(QDialog):
             transition.target_pose_id,
         )
         saved = self._saved_profiles_by_edge.get(transition.edge_id, ())
+        if self.document.consumer_export_version == 3:
+            context = transition.member_context
+            if context.get("source_pose_specific"):
+                endpoints = [f"Pose {item}" for item in pose_ids[:-1]]
+            else:
+                legs = [self._transitions_by_id[key] for key in transition.component_edge_ids] or [
+                    transition
+                ]
+                endpoints = [f"Group {leg.member_context['source_group_id']}" for leg in legs]
+            path = " → ".join([*endpoints, f"Group {context['target_group_id']}"])
+        else:
+            endpoint = "Group" if transition.source_group_key else "Pose"
+            path = " → ".join(f"{endpoint} {item}" for item in pose_ids)
         values = (
-            " → ".join(
-                f"{'Group' if transition.source_group_key else 'Pose'} {item}" for item in pose_ids
-            ),
+            path,
             str(transition.flip_count),
             self._step_summary(transition),
             "Saved: " + ", ".join(path.name for path in saved) if saved else "No saved profile",
