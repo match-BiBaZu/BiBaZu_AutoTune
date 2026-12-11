@@ -66,12 +66,19 @@ TANDEM_CONFIG = {
     "MAIN.ConveyorServoMotor2Ratio": 1.0,
     "MAIN.ConveyorServoMaxMotorRpm": 0.0,
 }
+TRAINING_PULSE_VERSION = "MAIN.TrainingPulseInterfaceVersion"
+TRAINING_PULSE_REQUEST = "MAIN.GuiTrainingPulseRequest"
+TRAINING_PULSE_ACK = "MAIN.TrainingPulseAck"
+TRAINING_PULSE_COMPLETED = "MAIN.TrainingPulseCompleted"
+TRAINING_PULSE_HEARTBEAT = "MAIN.GuiTrainingPulseHeartbeat"
 
 
 class AdsBackend:
     def __init__(self, config=None, connection_factory=pyads.Connection):
         self.config, self.connection_factory = config or PlcConfig(), connection_factory
         self.plc = None
+        self.training_pulse_sequence = 0
+        self.training_pulse_heartbeat = False
 
     def connect(self):
         if self.plc is None:
@@ -187,6 +194,58 @@ class AdsBackend:
         if mismatch:
             raise RuntimeError(f"SPS-Rücklesen stimmt nicht überein: {mismatch}")
         return self.snapshot()
+
+    def supports_training_pulse(self):
+        try:
+            return self.read([TRAINING_PULSE_VERSION])[TRAINING_PULSE_VERSION] == 1
+        except pyads.ADSError:
+            return False
+
+    def arm_training_pulse(self, array_index, guard):
+        actual = self.snapshot()["parameters"]["arrays"]
+        if any(array["enabled"] for array in actual) or not any(
+            actual[array_index - 1]["nozzles_enabled"]
+        ):
+            raise RuntimeError("Düsenparameter für einen einzelnen Trainingsimpuls ungültig.")
+        values = self.read(
+            [
+                TRAINING_PULSE_REQUEST,
+                TRAINING_PULSE_ACK,
+                TRAINING_PULSE_COMPLETED,
+                TRAINING_PULSE_HEARTBEAT,
+            ]
+        )
+        if values[TRAINING_PULSE_REQUEST] or values[TRAINING_PULSE_ACK]:
+            raise RuntimeError("Die vorige Trainingsimpuls-Freigabe ist noch aktiv.")
+        self.training_pulse_sequence = (
+            max(self.training_pulse_sequence, values[TRAINING_PULSE_COMPLETED] // 8) % (2**29 - 1)
+            + 1
+        )
+        request = 8 * self.training_pulse_sequence + array_index
+        self.training_pulse_heartbeat = bool(values[TRAINING_PULSE_HEARTBEAT])
+        self.write({TRAINING_PULSE_REQUEST: request}, guard)
+        self.wait_training_pulse(request, guard)
+        return request
+
+    def wait_training_pulse(self, request, guard):
+        deadline = time.monotonic() + 0.5
+        while time.monotonic() < deadline:
+            guard()
+            values = self.read([TRAINING_PULSE_ACK, TRAINING_PULSE_COMPLETED])
+            if values[TRAINING_PULSE_ACK] == request:
+                return values[TRAINING_PULSE_COMPLETED]
+            time.sleep(0.01)
+        raise RuntimeError("SPS hat die Trainingsimpuls-Freigabe nicht bestätigt.")
+
+    def keep_training_pulse(self, request, guard):
+        if self.read([TRAINING_PULSE_ACK])[TRAINING_PULSE_ACK] != request:
+            raise RuntimeError("Die Trainingsimpuls-Freigabe ist in der SPS erloschen.")
+        self.training_pulse_heartbeat = not self.training_pulse_heartbeat
+        self.write({TRAINING_PULSE_HEARTBEAT: self.training_pulse_heartbeat}, guard)
+
+    def disarm_training_pulse(self):
+        self.write({TRAINING_PULSE_REQUEST: 0})
+        return self.wait_training_pulse(0, lambda: None)
 
     def machine_metadata(self):
         """Informational profile snapshot only; never restored to the PLC."""

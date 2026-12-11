@@ -16,6 +16,7 @@ from bibazu_autotune.candidate_transfer import candidate_parameters
 from bibazu_autotune.geometry import analyze_stl
 from bibazu_autotune.orientation_animation import rotate
 from bibazu_autotune.trial_context import manual_context
+from bibazu_autotune.workpiece import WorkpieceSelection
 
 
 @pytest.fixture
@@ -51,6 +52,7 @@ def test_standing_cylinder_uses_diameter_for_either_direction(cylinder, angle):
     for candidate in result.candidates:
         assert candidate.impact.offset_length_m == pytest.approx(0.020)
         assert candidate.impact.active_nozzles == (1,)
+        assert candidate.impact.opening_distances_m == ()
         assert candidate.impact.lever_arm_m == pytest.approx(0.020 - front)
         assert candidate.mechanics.edge_m is None
         assert candidate.mechanics.pivot_m[0] == pytest.approx(0.010 if angle > 0 else -0.010)
@@ -161,3 +163,27 @@ def test_contact_point_and_pressure_are_visible_in_gui(offline_window, cylinder)
     assert "Kontaktpunkt [mm]" in details and "Kippachse Y" in details
     assert "Wirksamer Hebelarm zur Kippachse" in details
     assert window.import_button.isEnabled() and not services.calls and not errors
+
+
+def test_cylinder_distance_factor_is_saved_and_hits_are_visible(offline_window, cylinder):
+    window, services, errors, wait = offline_window
+    panel = window.autotune_settings.model_panel
+    field, _ = panel.fields["cylinder_distance_loss_factor"]
+    assert field.value() == field.minimum() == 2
+    field.stepUp()
+    assert field.value() == 2.1
+    panel.save_parameters_button.click()
+    assert panel.defaults_store.load().configuration.cylinder_distance_loss_factor == 2.1
+
+    panel.fields["distance_m"][0].setValue(17.4)
+    source = rotate([0, 0, 0, 1], "y", 90)
+    context = context_for(cylinder, "y", 90, source=source)
+    window.accept_selection(WorkpieceSelection(context, cylinder.path, cylinder.unit, cylinder))
+    window.editor.speed.setValue(100)
+    window.editor.rows[1]["pulse_duration_ms"].setValue(500)
+    window.calculate_autotune()
+    wait(lambda: window.autotune_settings.model_result is not None)
+    details = window.autotune_results.details.toPlainText()
+    assert "Abstandsgewichtung am Zylindermantel in Schritten von 0,05" in details
+    assert "Düsenabstand [mm]" in details and "geometrisches Gewicht" in details
+    assert not services.calls and not errors

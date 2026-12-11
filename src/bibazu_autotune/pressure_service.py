@@ -16,7 +16,7 @@ import uvicorn
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from .api_models import Parameters, PressureTestRequest
+from .api_models import Parameters, PressureTestRequest, TrainingPulseRequest
 from .api_runtime import ApiError, LocalApiServer, SessionLease, SessionRequest
 from .plc import AdsBackend, PlcConfig
 from .plc_control_lease import PlcControlLease
@@ -51,6 +51,12 @@ class PressureService:
         self.snapshot = {}
         self.metadata = {}
         self.owned = False
+        self.training_pulse_supported = False
+        self.training_pulse_token = None
+        self.training_pulse_request = None
+        self.training_pulse_completed = False
+        self.training_pulse_heartbeat_at = 0.0
+        self.cancel_training_pulse = threading.Event()
         self.cancel_pressure_test = threading.Event()
         self.cancelled_pressure_requests = set()
         self.pressure_test = PressureTestRunner(
@@ -81,6 +87,7 @@ class PressureService:
             self.closed.set()
             self.lease.invalidate()
             self.cancel_start.set()
+            self.cancel_training_pulse.set()
             self.cancel_pressure_test.set()
             self.enqueue("shutdown", None, priority=-2)
         self.thread.join(5)
@@ -95,6 +102,7 @@ class PressureService:
             if self.owned and not self.lease.active():
                 self.owned = False
                 self.cancel_start.set()
+                self.cancel_training_pulse.set()
                 self.cancel_pressure_test.set()
                 if self.pressure_test.active:
                     self.enqueue("pressure_test_abort", None, priority=-1)
@@ -113,6 +121,7 @@ class PressureService:
                     "machine_metadata": self.metadata,
                     "error": self.last_error,
                     "pressure_test": self.pressure_test.snapshot(),
+                    "training_pulse_supported": self.training_pulse_supported,
                 }
             )
 
@@ -157,10 +166,18 @@ class PressureService:
                 self.cancel_pressure_test.set()
             if kind == "conveyor_stop":
                 self.cancel_start.set()
+                self.cancel_training_pulse.set()
             elif kind != "pressure_test_abort" and self.pending:
                 raise ApiError(409, "Eine Operation läuft bereits.")
             elif kind == "conveyor_start":
                 self.cancel_start.clear()
+            elif kind == "parameters" and self.training_pulse_token is not None:
+                raise ApiError(409, "Trainingsimpuls-Freigabe zuerst zurücknehmen.")
+            elif kind == "training_pulse":
+                if not self.training_pulse_supported:
+                    raise ApiError(409, "SPS benötigt die Trainingsimpuls-Erweiterung Version 1.")
+                if parameters:
+                    self.cancel_training_pulse.clear()
             elif kind == "pressure_test_start":
                 if (token, parameters) in self.cancelled_pressure_requests:
                     raise ApiError(409, "Diese Drucktestanforderung wurde bereits abgebrochen.")
@@ -182,6 +199,43 @@ class PressureService:
         if self.closed.is_set() or (starting and self.cancel_start.is_set()):
             raise RuntimeError("Operation abgebrochen")
 
+    def training_pulse_guard(self, token):
+        self.guard(token)
+        if self.cancel_training_pulse.is_set():
+            raise RuntimeError("Trainingsimpuls-Freigabe abgebrochen.")
+
+    def maintain_training_pulse(self):
+        token = self.training_pulse_token
+        now = time.monotonic()
+        if (
+            self.training_pulse_request is None
+            or self.cancel_training_pulse.is_set()
+            or now < self.training_pulse_heartbeat_at
+        ):
+            return
+        try:
+            self.backend.keep_training_pulse(
+                self.training_pulse_request, lambda: self.training_pulse_guard(token)
+            )
+        except Exception:
+            if self.cancel_training_pulse.is_set() or not self.lease.active():
+                return
+            raise
+        self.training_pulse_heartbeat_at = now + 0.25
+
+    def revoke_training_pulse(self):
+        if self.training_pulse_token is not None:
+            completed = self.backend.disarm_training_pulse()
+            self.training_pulse_completed = completed == self.training_pulse_request
+            self.training_pulse_token = self.training_pulse_request = None
+        return self.training_pulse_completed
+
+    def stop_conveyor(self):
+        try:
+            return self.backend.stop_conveyor()
+        finally:
+            self.revoke_training_pulse()
+
     def refresh(self):
         snapshot = self.backend.snapshot()
         with self.lock:
@@ -202,6 +256,7 @@ class PressureService:
                         self.pressure_test.tick()
                     elif self.connected:
                         try:
+                            self.maintain_training_pulse()
                             self.refresh()
                         except Exception as exc:
                             self.connection_failed(exc)
@@ -222,10 +277,14 @@ class PressureService:
                         self.guard(token, kind == "conveyor_start")
                     if kind == "read":
                         self.backend.connect()
+                        self.revoke_training_pulse()
                         snapshot = self.refresh()
                         metadata = self.backend.machine_metadata()
+                        supports_pulse = getattr(self.backend, "supports_training_pulse", None)
+                        pulse_supported = bool(supports_pulse and supports_pulse())
                         with self.lock:
                             self.metadata = metadata
+                            self.training_pulse_supported = pulse_supported
                     elif kind == "parameters":
                         snapshot = self.backend.apply(
                             parameters, lambda token=token: self.guard(token)
@@ -247,11 +306,34 @@ class PressureService:
                             self.pressure_test.abort()
                         snapshot = self.snapshot
                     elif kind == "conveyor_start":
+                        def guard_start(token=token):
+                            self.guard(token, True)
+                            self.maintain_training_pulse()
+
                         snapshot = self.backend.start_conveyor(
-                            lambda token=token: self.guard(token, True)
+                            guard_start
                         )
+                    elif kind == "training_pulse":
+                        if parameters:
+                            if self.training_pulse_token is not None:
+                                raise RuntimeError(
+                                    "Die vorige Trainingsimpuls-Freigabe ist noch aktiv."
+                                )
+                            self.training_pulse_token = token
+                            self.training_pulse_completed = False
+                            try:
+                                self.training_pulse_request = self.backend.arm_training_pulse(
+                                    parameters, lambda token=token: self.training_pulse_guard(token)
+                                )
+                            except Exception:
+                                self.revoke_training_pulse()
+                                raise
+                            self.training_pulse_heartbeat_at = time.monotonic()
+                        else:
+                            result["training_pulse_completed"] = self.revoke_training_pulse()
+                        snapshot = self.snapshot
                     else:
-                        snapshot = self.backend.stop_conveyor()
+                        snapshot = self.stop_conveyor()
                     with self.lock:
                         self.snapshot = snapshot
                         self.connected = True
@@ -270,7 +352,7 @@ class PressureService:
         finally:
             try:
                 if self.connected:
-                    self.backend.stop_conveyor()
+                    self.stop_conveyor()
             except Exception:
                 pass
             try:
@@ -284,6 +366,7 @@ class PressureService:
             self.last_error = str(exc)
             self.lease.invalidate()
             self.cancel_start.set()
+            self.cancel_training_pulse.set()
         try:
             self.backend.close()
         except Exception:
@@ -368,6 +451,10 @@ class PressureService:
         @app.post("/api/v1/conveyor/stop", status_code=202)
         def stop(x_session_id: str = Header()):
             return self.submit(x_session_id, "conveyor_stop")
+
+        @app.put("/api/v1/training-pulse", status_code=202)
+        def training_pulse(body: TrainingPulseRequest, x_session_id: str = Header()):
+            return self.submit(x_session_id, "training_pulse", body.array_index)
 
         @app.post("/api/v1/pressure-test/check", status_code=202)
         def pressure_check(x_session_id: str = Header()):

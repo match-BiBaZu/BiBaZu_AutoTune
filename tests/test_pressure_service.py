@@ -9,7 +9,14 @@ from fastapi.testclient import TestClient
 from test_engine import parameters
 
 from bibazu_autotune.api_runtime import SessionLease
-from bibazu_autotune.plc import AdsBackend, array_symbols
+from bibazu_autotune.plc import (
+    TRAINING_PULSE_ACK,
+    TRAINING_PULSE_COMPLETED,
+    TRAINING_PULSE_REQUEST,
+    TRAINING_PULSE_VERSION,
+    AdsBackend,
+    array_symbols,
+)
 from bibazu_autotune.pressure_service import PressureService
 
 
@@ -85,6 +92,8 @@ class MemoryPlc:
             if self.block_reset:
                 self.values["MAIN.ConveyorServoState"] = 10
                 self.values["MAIN.StepperPosReadyToExecute"] = False
+        if TRAINING_PULSE_REQUEST in values:
+            self.values[TRAINING_PULSE_ACK] = values[TRAINING_PULSE_REQUEST]
         return {name: "write failed" if self.partial else "no error" for name in values}
 
 
@@ -143,6 +152,48 @@ def test_read_only_connect_write_readback_and_no_transition_required(hardware):
     assert len(plc.threads) == 1
     assert client.post("/api/v1/profile/save-dialog", headers=headers).status_code == 404
     assert client.post("/api/v1/sessions", json={}).status_code == 409
+
+
+def test_training_pulse_is_versioned_and_revoked_by_band_stop(hardware):
+    _, plc, client = hardware
+    plc.values[TRAINING_PULSE_VERSION] = 1
+    headers = acquire(client)
+    assert client.get("/api/v1/state").json()["training_pulse_supported"]
+    candidate = parameters()
+    for array in candidate["arrays"]:
+        array["enabled"] = False
+    candidate["arrays"][1]["nozzles_enabled"][0] = True
+    assert operation(
+        client, client.put("/api/v1/parameters", json=candidate, headers=headers)
+    )["status"] == "succeeded"
+
+    def pulse(array):
+        response = client.put(
+            "/api/v1/training-pulse", json={"array_index": array}, headers=headers
+        )
+        return operation(client, response)
+
+    assert pulse(2)["status"] == "succeeded"
+    first_request = plc.values[TRAINING_PULSE_REQUEST]
+    assert first_request % 8 == 2
+    assert pulse(2)["status"] == "failed"
+    plc.values[TRAINING_PULSE_COMPLETED] = first_request
+    assert pulse(0)["training_pulse_completed"] is True
+    assert pulse(2)["status"] == "succeeded"
+    assert plc.values[TRAINING_PULSE_REQUEST] != first_request
+    assert operation(
+        client, client.post("/api/v1/conveyor/stop", headers=headers)
+    )["status"] == "succeeded"
+    assert plc.values[TRAINING_PULSE_REQUEST] == 0
+    assert pulse(0)["training_pulse_completed"] is False
+
+
+def test_old_plc_does_not_accept_training_pulse_writes(hardware):
+    _, plc, client = hardware
+    headers = acquire(client)
+    response = client.put("/api/v1/training-pulse", json={"array_index": 2}, headers=headers)
+    assert response.status_code == 409
+    assert not plc.writes
 
 
 @pytest.mark.parametrize(

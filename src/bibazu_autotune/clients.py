@@ -82,6 +82,9 @@ class PressureClient(Client):
     def operation(self, operation_id):
         return self.request("GET", f"operations/{operation_id}")
 
+    def set_training_pulse(self, array_index):
+        return self.request("PUT", "training-pulse", json={"array_index": array_index})
+
     def start_conveyor(self):
         return self.request("POST", "conveyor/start")
 
@@ -117,6 +120,7 @@ class VisionClient(Client):
         presence_confirm_seconds=None,
         buffer_following=False,
         previous_trial_id=None,
+        overlap_save=False,
     ):
         return self.request(
             "POST",
@@ -139,6 +143,7 @@ class VisionClient(Client):
                 ),
                 **({"buffer_following": True} if buffer_following else {}),
                 **({"previous_trial_id": previous_trial_id} if previous_trial_id else {}),
+                **({"overlap_save": True} if overlap_save else {}),
             },
         )
 

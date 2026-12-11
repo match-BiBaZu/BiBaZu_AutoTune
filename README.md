@@ -305,8 +305,8 @@ Fläche kann das ausschließlich Düse 1 sein; bei größeren Flächen kommen D�
 hinzu. Entscheidend sind die tatsächlichen Montagepositionen und die Mesh-Projektion
 einschließlich Aussparungen. Eine Düse mit ausschließlich Teiltreffern bleibt aus.
 Auch **nur Düse 2** ist möglich: Vorgänger werden nicht zwangsweise mitgeschaltet.
-Für eingeschaltete Düsen werden alle acht Öffnungen mit ihren Gewichten 0/0,5/1
-berücksichtigt. Die Kandidatentabelle nennt die automatisch ausgewählten Düsen.
+Für eingeschaltete Düsen gehen die Treffergewichte aller Öffnungen in die
+wirksame Fläche ein. Die Kandidatentabelle nennt die automatisch ausgewählten Düsen.
 
 Unter **Düsen und Luftstrahl** gelten acht Öffnungen mit gemessenem **Radius 0,4 mm**,
 also **Durchmesser 0,8 mm**, und **2,8 mm Lochmittenabstand**.
@@ -366,7 +366,7 @@ Ausgangspose anhand der STL-Außenkontur. Die Drehung um die eindeutig erkannte
 Längsachse sperrt Druckvorschlag, Übernahme und ML-Empfehlung. Ein berechenbarer
 Offset bleibt in der Tabelle sichtbar.
 
-Jede Öffnung erhält ein Treffergewicht **0, 0,5 oder 1**, abhängig davon, welcher
+Jede Öffnung erhält ein geometrisches Treffergewicht **0, 0,5 oder 1**, abhängig davon, welcher
 Anteil ihres Strahlquerschnitts von der projizierten Bauteilfläche überdeckt wird.
 Die Standardgrenzen sind **unter 25 % → 0**, **25 bis unter 75 % → 0,5** und
 **ab 75 % → 1**. Die beiden Grenzen sind unter **Treffer und Offset** als Prozentwerte
@@ -408,15 +408,14 @@ A_eff = sum(w_i * π * r_j²)  # Nur Öffnungen eingeschalteter Düsen.
 ℓ_eff = sum(w_i * π * r_j² * ℓ_i) / A_eff
 ```
 
-Gewicht 0,5 trägt die halbe Strahlfläche bei; die Druckformel bleibt bestehen.
+Gewicht 0,5 trägt die halbe Referenzstrahlfläche bei.
 Für mehrere Düsen ersetzt der flächengewichtete Hebelarm ℓ_eff den Einzelhebelarm.
 Die Einzelhebelarme ℓ_i folgen aus Auftreffpunkt, Kippachse und Strahlrichtung.
 Der feste Offsetbezug bleibt bei Düse 1 beziehungsweise 4, auch wenn diese aus ist;
 die erste aktive Öffnung wird nicht als neuer Nullpunkt verwendet.
-Die dreistufige Bewertung ist eine Näherung der Flächenüberdeckung und keine
-kontinuierliche Strömungssimulation. Der BiBaZu-/SPS-Offset **0 mm** bedeutet:
-Die **Mitte der Referenzdüse liegt an der Bauteilvorderkante**, entsprechend der
-Pressure-GUI. Bei einer quer zu X liegenden Reihe gilt deshalb
+Die dreistufige Bewertung nähert die Flächenüberdeckung an.
+Beim BiBaZu-/SPS-Offset von **0 mm** liegt die **Mitte der Referenzdüse an der
+Bauteilvorderkante**, entsprechend der Pressure-GUI. Bei einer quer zu X liegenden Reihe gilt
 **x_Treffer = x_Vorderkante − Offset**. Der Modellwert wird direkt in den Editor
 übernommen; ein Strahlradius darf dabei weder addiert noch erneut abgezogen werden.
 Die frühere Konvention ab erster Strahlrandberührung wird nicht mehr verwendet.
@@ -443,8 +442,8 @@ abgedeckten Strahl einschließlich Randabstand besitzen. Unter diesen Positionen
 wird der größte positive wirksame Hebelarm gewählt, danach die höchste Gewichtssumme.
 So schaltet eine geringfügig schräge Bauteilkante nicht unnötig weitere Düsen aus.
 Für X wird die Mitte des längsten Offsetbereichs mit der
-maximalen Zahl solcher vollständig abgedeckten Strahlen gewählt. Der anschließend
-angezeigte Treffervektor und die Kraftberechnung verwenden die dreistufigen Gewichte.
+maximalen Zahl solcher vollständig abgedeckten Strahlen gewählt. Anschließend
+bestimmen die wirksamen Treffergewichte die Kraftberechnung.
 
 Für Zylinder mit kreisförmiger Stirnprojektion wird bei Y/Z der Durchmesser
 als Länge `L` in dieselbe Offsetformel eingesetzt. Bei fester Reserve ersetzt deren
@@ -453,6 +452,16 @@ Förderrichtung, gilt für seine rechteckige Seitenprojektion die Quaderregel
 mit der Bauteillänge, bei X mit der beschriebenen Zentrierung der Lochreihen.
 Die Trefferprüfung verwendet die STL-Projektion. Auch wenn die Kippmechanik
 scheitert, zeigt die Ergebnistabelle den berechenbaren Zylinder-Offset an.
+
+Am Zylindermantel ergibt der erste STL-Oberflächentreffer in Strahlrichtung den
+Abstand für jede beitragende Öffnung. Der eingestellte Abstand gilt an der
+düsennächsten Bauteilebene. Mit dem daraus bestimmten lokalen Strahlradius `r`,
+dem Referenzradius `r₀` und dem Faktor `f` wird das geometrische Treffergewicht
+mit `max(0, 1 − f·(1 − (r₀/r)²))` multipliziert und auf 0,05 gerundet. Der Faktor
+unter **Treffer und Offset** beginnt bei 2,0 und kann in 0,1-Schritten erhöht
+und mit den Modellstandards gespeichert werden. Die wirksamen Gewichte fließen
+in die Strahlfläche und den wirksamen Hebelarm ein. Ebene Stirnflächen und
+Quader verwenden die geometrischen Gewichte.
 
 Mit Impulsdauer Δt und Hebelarm ℓ wird die erforderliche mittlere Kraft berechnet:
 
@@ -494,7 +503,7 @@ Alle Rechnungen verwenden SI-Einheiten. Die Kandidatentabelle zeigt Offset in mm
 Kippkante, J, Δh, Kraft, Treffervektor, die Auftreffpunkte und beide Mittelpunktbezüge.
 Die benötigte mittlere Gesamtkraft steht außerdem direkt in der Tabellenspalte
 **Kraft [N]**; bei fehlgeschlagener Berechnung erscheint dort **—**.
-Grüne Strahlkreise bedeuten Gewicht 1, orangefarbene Gewicht 0,5 und rote Gewicht 0.
+Grüne Strahlkreise bedeuten Gewicht 1, orangefarbene ein Teilgewicht und rote Gewicht 0.
 Das Trefferbild zeigt die **Förderbandrichtung (+X) von rechts nach links** als Pfeil.
 Größere X-Koordinaten liegen links im Bild. In der X/Y-Draufsicht zeigt +Y nach
 unten. In der X/Z-Seitenansicht zeigt +Z nach oben.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from sys import float_info
 
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
@@ -25,7 +26,11 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from .analytical_model import DEFAULT_OFFSET_INSET_FRACTION, ModelConfiguration
+from .analytical_model import (
+    DEFAULT_OFFSET_INSET_FRACTION,
+    MIN_CYLINDER_DISTANCE_LOSS_FACTOR,
+    ModelConfiguration,
+)
 from .model_defaults import ModelDefaults, ModelDefaultsStore, validate_density
 from .pressure_scaling import PRESSURE_SCALING_SOURCE
 
@@ -158,6 +163,17 @@ class ModelPanel(QWidget):
             control.setValue(getattr(config, name) * scale)
             self.fields[name] = (control, scale)
             forms[group].addRow(label, control)
+        distance_loss = QDoubleSpinBox()
+        distance_loss.setDecimals(1)
+        distance_loss.setRange(MIN_CYLINDER_DISTANCE_LOSS_FACTOR, float_info.max)
+        distance_loss.setSingleStep(0.1)
+        distance_loss.setValue(config.cylinder_distance_loss_factor)
+        distance_loss.setToolTip(
+            "Verstärkt den Gewichtsverlust mit zunehmendem Abstand am Zylindermantel. "
+            "Faktor 2 verdoppelt den Verlust vor der Rundung auf 0,05."
+        )
+        self.fields["cylinder_distance_loss_factor"] = (distance_loss, 1)
+        forms["coverage"].addRow("Faktor für Abstandsabwertung am Zylindermantel", distance_loss)
         self.fields["offset_safety_m"][0].setToolTip(
             "Zusätzliche feste Reserve über Strahlradius und Randabstand hinaus. "
             "Gilt für X-Kippbewegungen und für die Y/Z-Strategie »Feste Reserve«. "

@@ -11,6 +11,10 @@ class PressureTestRequest(StrictModel):
     request_id: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 
 
+class TrainingPulseRequest(StrictModel):
+    array_index: Annotated[int, Field(ge=0, le=4)]
+
+
 class ArrayParameters(StrictModel):
     index: Annotated[int, Field(ge=1, le=4)]
     enabled: bool

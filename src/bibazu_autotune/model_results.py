@@ -88,7 +88,7 @@ class ImpactPreview(QWidget):
         painter.drawPath(path)
         for i, (x, y) in zip(indices, points, strict=True):
             weight = impact.weights[i]
-            color = QColor("#15803d" if weight == 1 else "#d97706" if weight == 0.5 else "#dc2626")
+            color = QColor("#15803d" if weight == 1 else "#d97706" if weight > 0 else "#dc2626")
             opening = impact.opening_ids[i] if impact.opening_ids else (c.mount.nozzle_index, i + 1)
             painter.setPen(QPen(color, 1.5))
             painter.setBrush(QColor(color.red(), color.green(), color.blue(), 55))
@@ -99,7 +99,7 @@ class ImpactPreview(QWidget):
         painter.drawText(
             12,
             16,
-            f"{projection} · grün: 1 · orange: 0,5 · rot: 0 · nur aktive Düsen",
+            f"{projection} · grün: 1 · orange: Teilgewicht · rot: 0 · nur aktive Düsen",
         )
         # Screen-space annotation: keep arrow and label clear of the scaled geometry.
         left, right = self.width() * 0.3, self.width() * 0.7
@@ -253,25 +253,28 @@ class CalculationResultsWidget(QWidget):
                         f"Düse {nozzle}: {reason}; Volltreffer: {full_hits:g}; "
                         f"wirksame Fläche [mm²]: {area * 1e6:.6g}"
                     )
+            weight_label = "Wirksamer Treffervektor"
+            if not i.opening_distances_m:
+                weight_label += " (0 / 0,5 / 1)"
             lines += [
                 f"Zusätzliche Offsetreserve entlang X [mm]: {i.offset_safety_m * 1000:g}",
-                f"Wirksamer Treffervektor (0 / 0,5 / 1): {i.weights}",
+                f"{weight_label}: {i.weights}",
                 f"Geometrische Treffergewichte vor Düsenwahl: {i.geometric_weights}",
                 f"Summe der Treffergewichte: {sum(i.weights):g}; "
                 f"Öffnungen mit positivem Gewicht: {sum(w > 0 for w in i.weights)}",
                 f"Vollständig abgedeckt einschließlich Offset-Randabstand: {i.full_weights}",
-                "Gewicht 0,5 trägt die halbe Strahlfläche bei. "
-                "Die Treffergrenzen stehen unter Modellparameter.",
                 f"A_eff [mm²]: {i.area_eff_m2 * 1e6:.6g}; "
                 f"Strahlradius [mm]: {i.jet_radius_m * 1000:.6g}",
             ]
+            if i.opening_distances_m:
+                lines.append("Abstandsgewichtung am Zylindermantel in Schritten von 0,05.")
             if i.lever_arm_m is not None:
                 reference = (
                     "Kippachse" if c.mechanics and c.mechanics.edge_m is None else "Kippkante"
                 )
                 lines.append(f"Wirksamer Hebelarm zur {reference} [mm]: {i.lever_arm_m * 1000:.6g}")
             lines.append(
-                "Auftreffpunkte P und Abstandsvektoren ΔM zum geometrischen Mittelpunkt, "
+                "Projizierte Strahlmitten P und Abstandsvektoren ΔM zum geometrischen Mittelpunkt, "
                 "ΔS zum Schwerpunkt; alle Koordinaten X/Y/Z in mm:"
             )
             for number, (point, weight, center, com) in enumerate(
@@ -286,6 +289,18 @@ class CalculationResultsWidget(QWidget):
                 )
                 if i.coverage_fractions:
                     lines.append(f"  Flächenüberdeckung: {i.coverage_fractions[number - 1]:.2%}")
+                if i.opening_distances_m:
+                    distance = i.opening_distances_m[number - 1]
+                    geometric = i.geometric_weights[number - 1]
+                    if distance is not None:
+                        lines.append(
+                            f"  Düsenabstand [mm]: {distance * 1000:.6g}, "
+                            f"geometrisches Gewicht: {geometric:g}"
+                        )
+                    elif nozzle in i.active_nozzles and geometric > 0:
+                        lines.append(
+                            f"  STL-Treffpunkt fehlt, geometrisches Gewicht: {geometric:g}"
+                        )
                 if i.lever_arms_m:
                     lines.append(f"  Einzelhebelarm [mm]: {i.lever_arms_m[number - 1] * 1000:.6g}")
                 if i.allowed_x_intervals_m:

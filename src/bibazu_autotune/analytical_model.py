@@ -7,7 +7,7 @@ Neither motion during the impulse nor contact/friction losses are simulated here
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property, lru_cache
 from itertools import pairwise
 from typing import Literal, Protocol
@@ -34,6 +34,7 @@ EPS = 1e-10
 DEFAULT_ROW_CENTER_M = 0.01244
 DEFAULT_NOZZLE_SPACING_M = 0.02488
 DEFAULT_OFFSET_INSET_FRACTION = 0.10
+MIN_CYLINDER_DISTANCE_LOSS_FACTOR = 2.0
 CIRCULAR_RADIUS_TOLERANCE = 0.02
 
 
@@ -106,6 +107,7 @@ class ModelConfiguration:
     mounts: tuple[NozzleMount, ...] = field(default_factory=default_mounts)
     manual_axis: Axis | None = None
     manual_angle_deg: float = 90.0
+    cylinder_distance_loss_factor: float = MIN_CYLINDER_DISTANCE_LOSS_FACTOR
 
     @property
     def center_span_m(self) -> float:
@@ -169,6 +171,14 @@ class ModelConfiguration:
         ):
             raise ValueError("Relative Offseteinrückung muss endlich und zwischen 0 und 50 % sein.")
         validate_hit_thresholds(self.half_hit_lower, self.half_hit_upper)
+        factor = self.cylinder_distance_loss_factor
+        if (
+            isinstance(factor, bool)
+            or not isinstance(factor, (int, float))
+            or not math.isfinite(factor)
+            or factor < MIN_CYLINDER_DISTANCE_LOSS_FACTOR
+        ):
+            raise ValueError("Der Faktor für die Abstandsabwertung muss endlich und ≥ 2 sein.")
         if not math.isfinite(self.spread_angle_deg) or not 0 <= self.spread_angle_deg < 180:
             raise ValueError("Strahlöffnungswinkel muss zwischen 0 und weniger als 180° liegen.")
         if not math.isfinite(self.kappa) or self.kappa <= 1:
@@ -566,6 +576,7 @@ class ImpactSolution:
     offset_inset_fraction: float = 0.0
     allowed_x_intervals_m: tuple[tuple[tuple[float, float], ...], ...] = ()
     offset_length_m: float | None = None
+    opening_distances_m: tuple[float | None, ...] = ()
 
 
 def jet_overlap_fractions(shape, centers, radius_m: float) -> tuple[float, ...]:
@@ -619,6 +630,90 @@ def jet_hit_weights(
     shape, centers, radius_m: float, *, half_lower=0.25, half_upper=0.75
 ) -> tuple[float, ...]:
     return coverage_weights(jet_overlap_fractions(shape, centers, radius_m), half_lower, half_upper)
+
+
+def _weighted_lever(weights, levers):
+    if not len(levers):
+        return None
+    weight_sum = sum(weights)
+    if not weight_sum:
+        return 0.0
+    contributing = np.asarray(levers)[np.asarray(weights) > 0]
+    if np.all(contributing == contributing[0]):
+        return float(contributing[0])
+    return float(np.dot(weights, levers) / weight_sum)
+
+
+def _cylinder_opening_distances(body, normal, shape, impact, reference_distance):
+    """Intersect parallel rays with the full mesh, keeping the nearest surface."""
+    transverse = 3 - normal  # The jet normal is either Y or Z.
+    triangles = body.vertices[body.faces][:, :, (0, transverse, normal)]
+    first = triangles[:, 1] - triangles[:, 0]
+    second = triangles[:, 2] - triangles[:, 0]
+    determinants = first[:, 0] * second[:, 1] - first[:, 1] * second[:, 0]
+    projected = np.abs(determinants) > 1e-18
+    triangles = triangles[projected]
+    origins = triangles[:, 0]
+    first, second, determinants = first[projected], second[projected], determinants[projected]
+    lower = triangles[:, :, :2].min(axis=1)
+    upper = triangles[:, :, :2].max(axis=1)
+    reference_depth = float(body.vertices[:, normal].min())
+
+    def near_surface(point):
+        xy = np.array([point.x, point.y])
+        in_bounds = np.all((lower - EPS <= xy) & (xy <= upper + EPS), axis=1)
+        origin = origins[in_bounds]
+        a, b, det = first[in_bounds], second[in_bounds], determinants[in_bounds]
+        dx, dy = (xy - origin[:, :2]).T
+        u = (dx * b[:, 1] - dy * b[:, 0]) / det
+        v = (a[:, 0] * dy - a[:, 1] * dx) / det
+        inside = (u >= -EPS) & (v >= -EPS) & (u + v <= 1 + EPS)
+        if not inside.any():
+            return None
+        depth = origin[inside, 2] + u[inside] * a[inside, 2] + v[inside] * b[inside, 2]
+        return float(depth.min())
+
+    distances = []
+    for position, weight in zip(impact.points_m, impact.weights, strict=True):
+        distance = None
+        if weight > 0:
+            point = Point(position[0], position[transverse])
+            depth = near_surface(point)
+            if depth is None:
+                footprint = point.buffer(impact.jet_radius_m, quad_segs=128)
+                overlap = shape.intersection(footprint)
+                if overlap.area > 0:
+                    sample = overlap.centroid
+                    if not overlap.covers(sample):
+                        sample = overlap.representative_point()
+                    depth = near_surface(sample)
+            if depth is not None:
+                distance = reference_distance + max(0.0, depth - reference_depth)
+        distances.append(distance)
+    return tuple(distances)
+
+
+def _cylinder_distance_weighted_impact(body, normal, shape, impact, config):
+    distances = _cylinder_opening_distances(body, normal, shape, impact, config.distance_m)
+    spread = math.tan(math.radians(config.spread_angle_deg) / 2)
+    radius = impact.jet_radius_m
+    weights = []
+    for weight, distance in zip(impact.weights, distances, strict=True):
+        if distance is None:
+            weights.append(0.0)
+            continue
+        local_radius = radius + (distance - config.distance_m) * spread
+        # Fold the extra jet spread into the area at the reference radius.
+        loss = 1 - (radius / local_radius) ** 2
+        effective = weight * max(0.0, 1 - config.cylinder_distance_loss_factor * loss)
+        weights.append(math.floor(effective * 20 + 0.5) / 20)
+    return replace(
+        impact,
+        weights=tuple(weights),
+        area_eff_m2=sum(weights) * math.pi * radius**2,
+        lever_arm_m=_weighted_lever(weights, impact.lever_arms_m),
+        opening_distances_m=distances,
+    )
 
 
 def _intervals(geometry):
@@ -731,7 +826,8 @@ class AutomaticOffsetEstimator:
                     "Keine Öffnung trifft bei dieser Reihenlage vollständig mit Randabstand "
                     "und Offsetreserve auf das Bauteil."
                 )
-        axis, normal = turn.direction, np.eye(3)["xyz".index(mount.normal_axis)]
+        normal_index = "xyz".index(mount.normal_axis)
+        axis, normal = turn.direction, np.eye(3)[normal_index]
         boundary = shape.boundary
         center = (body.vertices.min(axis=0) + body.vertices.max(axis=0)) / 2
         rings = _rings(shape)
@@ -760,23 +856,16 @@ class AutomaticOffsetEstimator:
                 weight if nozzle in active_nozzles else 0.0
                 for (nozzle, _), weight in zip(opening_ids, geometric_weights, strict=True)
             )
-            weight_sum = sum(weights)
-            lever, lever_arms = None, ()
-            if mechanics is not None:
-                levers = np.cross(points - mechanics.pivot_m, normal) @ axis
-                lever_arms = tuple(map(float, levers))
-                contributing_levers = levers[np.asarray(weights) > 0]
-                if not weight_sum:
-                    lever = 0.0
-                elif np.all(contributing_levers == contributing_levers[0]):
-                    lever = float(contributing_levers[0])
-                else:
-                    lever = float(np.dot(weights, levers) / weight_sum)
+            lever_arms = (
+                ()
+                if mechanics is None
+                else tuple(map(float, np.cross(points - mechanics.pivot_m, normal) @ axis))
+            )
             return ImpactSolution(
                 offset_m=float(offset),
                 weights=weights,
                 points_m=tuple(_vector(point) for point in points),
-                lever_arm_m=lever,
+                lever_arm_m=_weighted_lever(weights, lever_arms),
                 area_eff_m2=sum(weights) * math.pi * radius**2,
                 jet_radius_m=radius,
                 center_offsets_m=tuple(_vector(point) for point in points - center),
@@ -808,6 +897,9 @@ class AutomaticOffsetEstimator:
             and (impact.lever_arm_m <= EPS or not any(impact.weights))
         ):
             raise ValueError("Strahlen erzeugen kein positives Kippmoment in Zielrichtung.")
+        # Keep the projected-coverage criteria for offset and nozzle selection.
+        if body.circular_ends and body.circular_ends[0].axis_index != normal_index:
+            impact = _cylinder_distance_weighted_impact(body, normal_index, shape, impact, config)
         return impact
 
 
@@ -1158,14 +1250,16 @@ class AnalyticalModel:
                     center_m=_vector(body.center),
                     inertia_cm_kg_m2=_tensor(body.inertia),
                 )
-                if impact.offset_length_m is not None and (
-                    not impact.active_nozzles or impact.lever_arm_m <= EPS
+                reason = None
+                if impact.offset_length_m is not None and not impact.active_nozzles:
+                    reason = "Keine Düse mit Volltreffer am berechneten Offset."
+                elif impact.opening_distances_m and impact.area_eff_m2 <= 0:
+                    reason = "Keine wirksame Strahlfläche nach Abstandsabwertung am Zylindermantel."
+                elif (impact.offset_length_m is not None or impact.opening_distances_m) and (
+                    impact.lever_arm_m is None or impact.lever_arm_m <= EPS
                 ):
-                    reason = (
-                        "Keine Düse mit Volltreffer am berechneten Offset."
-                        if not impact.active_nozzles
-                        else "Strahlen erzeugen kein positives Kippmoment in Zielrichtung."
-                    )
+                    reason = "Strahlen erzeugen kein positives Kippmoment in Zielrichtung."
+                if reason:
                     results.append(CandidateResult(status="blocked", message=reason, **setup))
                     continue
                 if setup_only:

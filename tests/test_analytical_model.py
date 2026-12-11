@@ -27,6 +27,8 @@ from bibazu_autotune.analytical_model import (
 )
 from bibazu_autotune.autotune import AutotunePipeline
 from bibazu_autotune.geometry import analyze_stl
+from bibazu_autotune.model_defaults import ModelDefaultsStore
+from bibazu_autotune.orientation_animation import rotate
 from bibazu_autotune.pressure_scaling import scale_pressure
 from bibazu_autotune.trial_context import manual_context
 
@@ -94,6 +96,68 @@ def test_gravity_and_default_mounts():
         (1, 1),
         (3, 1),
     ]
+
+
+@pytest.mark.parametrize("axis,angle", [("y", 180), ("z", -90)])
+def test_cylinder_mantle_weights_include_partial_hits_and_preserve_nozzle_selection(
+    tmp_path, axis, angle
+):
+    path = tmp_path / "cylinder.stl"
+    trimesh.creation.cylinder(radius=10, height=30, sections=256).export(path)
+    analysis = analyze_stl(path, density=1200)
+    source = rotate([0, 0, 0, 1], "y", -90)
+    context = manual_context(
+        path.stem,
+        analysis.sha256,
+        source,
+        rotate(source, axis, angle),
+        rotation_axis=axis,
+        signed_angle_deg=angle,
+    )
+    config = ModelConfiguration(distance_m=0.0174, half_hit_lower=0.1)
+    values = parameters()
+    for array in values["arrays"]:
+        array["pulse_duration_ms"] = 50
+    model = AnalyticalModel()
+    candidate = model.evaluate(analysis, context, values, config)[0]
+    impact = candidate.impact
+    assert impact.weights[:8] == (0.50, 0.80, 0.95, 1, 0.85, 0.55, 0.05, 0.05)
+    assert impact.area_eff_m2 == pytest.approx(4.75 * math.pi * config.jet_radius_m**2)
+    assert impact.opening_distances_m[3] == pytest.approx(0.017455, abs=1e-6)
+    transverse = 1 if axis == "y" else 2
+    assert impact.points_m[7][transverse] > 0.020  # Only the footprint reaches the mantle.
+    assert impact.geometric_weights[7] == 0.5
+    assert 0.020 < impact.opening_distances_m[7] < 0.0274
+    assert all(distance is None for distance in impact.opening_distances_m[8:])
+
+    stronger = replace(config, cylinder_distance_loss_factor=3)
+    changed = model.evaluate(analysis, context, values, stronger)[0]
+    assert changed.impact.offset_m == impact.offset_m
+    assert changed.impact.active_nozzles == impact.active_nozzles == (1,)
+    assert changed.impact.full_weights == impact.full_weights
+    assert changed.impact.geometric_weights == impact.geometric_weights
+    assert changed.impact.area_eff_m2 < impact.area_eff_m2
+    assert changed.pressure.gauge_pa > candidate.pressure.gauge_pa
+
+    zero_area = replace(config, cylinder_distance_loss_factor=20_000)
+    for setup_only in (False, True):
+        blocked = model.evaluate(analysis, context, values, zero_area, setup_only=setup_only)[0]
+        assert blocked.impact.active_nozzles == (1,)
+        assert blocked.impact.area_eff_m2 == 0
+        assert blocked.status == "blocked" and blocked.pressure is None
+        assert "Keine wirksame Strahlfläche" in blocked.message
+
+
+def test_cylinder_distance_factor_default_round_trip_and_validation(tmp_path):
+    store = ModelDefaultsStore(tmp_path / "defaults.json")
+    store.path.write_text('{"schema_version": 2, "model_parameters": {}}', "utf-8")
+    config = store.load().configuration
+    assert config.cylinder_distance_loss_factor == 2
+    store.save_parameters(replace(config, cylinder_distance_loss_factor=2.7), 1200)
+    assert store.load().configuration.cylinder_distance_loss_factor == 2.7
+    for invalid in (1.9, float("nan"), float("inf"), True, "2"):
+        with pytest.raises(ValueError, match="Abstandsabwertung"):
+            replace(config, cylinder_distance_loss_factor=invalid).validate()
 
 
 @pytest.mark.parametrize("axis,angle", [("x", 90), ("y", -90), ("z", 90)])
