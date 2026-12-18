@@ -222,13 +222,20 @@ class ModelConfiguration:
                 raise ValueError("Die Referenzdüse 1 beziehungsweise 4 hat Längsversatz 0.")
 
 
-def nozzle_group(reference: NozzleMount, config: ModelConfiguration) -> tuple[NozzleMount, ...]:
+def nozzle_group(
+    reference: NozzleMount, config: ModelConfiguration, *, active_nozzles=None
+) -> tuple[NozzleMount, ...]:
     """Require the complete measured group before enabling automatic selection."""
     mounts = {m.nozzle_index: m for m in config.mounts if m.array_index == reference.array_index}
     mounts[reference.nozzle_index] = reference
     group = []
     missing = []
-    for index in range(reference.nozzle_index, reference.nozzle_index + 3):
+    indices = range(reference.nozzle_index, reference.nozzle_index + 3)
+    if active_nozzles is not None:
+        if not active_nozzles or not set(active_nozzles).issubset(indices):
+            raise ValueError("Aktive Düsen gehören nicht zur aufgezeichneten Dreiergruppe.")
+        indices = tuple(index for index in indices if index in active_nozzles)
+    for index in indices:
         mount = mounts.get(index)
         if mount is None:
             missing.append(f"Düse {index}: Montageposition fehlt")
@@ -767,20 +774,51 @@ class AutomaticOffsetEstimator:
                 return None
         return self._estimate(body, turn, mount, None, config, shape, turn.axis != "x")
 
-    def _estimate(self, body, turn, mount, mechanics, config, shape, use_length):
-        group = nozzle_group(mount, config)
+    def at_offset(self, body, turn, mount, mechanics, config, offset_m, active_nozzles):
+        """Evaluate jet contributions for an already executed or selected setup."""
+        if not math.isfinite(offset_m) or not 0 <= offset_m <= 5:
+            raise ValueError("Ungültiger SPS-Offset des Versuchs.")
+        return self._estimate(
+            body,
+            turn,
+            mount,
+            mechanics,
+            config,
+            body.silhouette(mount.normal_axis),
+            False,
+            fixed_offset=offset_m,
+            fixed_nozzles=tuple(active_nozzles),
+        )
+
+    def _estimate(
+        self,
+        body,
+        turn,
+        mount,
+        mechanics,
+        config,
+        shape,
+        use_length,
+        *,
+        fixed_offset=None,
+        fixed_nozzles=None,
+    ):
+        fixed = fixed_offset is not None
+        group = nozzle_group(mount, config, active_nozzles=fixed_nozzles)
         radius = config.jet_radius_m
         clearance = radius + config.margin_m
         # A tiny conservative allowance also bounds GEOS's polygonal arc approximation.
-        safe_area = shape.buffer(-clearance / math.cos(math.pi / 512), quad_segs=128)
-        if safe_area.is_empty:
+        safe_area = (
+            None if fixed else shape.buffer(-clearance / math.cos(math.pi / 512), quad_segs=128)
+        )
+        if safe_area is not None and safe_area.is_empty:
             raise ValueError(
                 "Kein vollständiger Strahltreffer mit dem eingestellten Randabstand möglich."
             )
         row = (np.arange(config.opening_count) - (config.opening_count - 1) / 2) * config.pitch_m
         along_x = turn.axis == "x"
-        relative = not along_x and config.offset_strategy == "relative"
-        reserve = 0.0 if relative else config.offset_safety_m
+        relative = not fixed and not along_x and config.offset_strategy == "relative"
+        reserve = 0.0 if fixed or relative else config.offset_safety_m
         fraction = config.offset_inset_fraction if relative else 0.0
         transverse = 2 if mount.normal_axis == "y" else 1
         locations = np.concatenate(
@@ -802,7 +840,11 @@ class AutomaticOffsetEstimator:
         opening_ids = tuple(
             (m.nozzle_index, opening + 1) for m in group for opening in range(config.opening_count)
         )
-        if use_length:
+        if fixed:
+            offset = fixed_offset
+            length = None
+            intervals = tuple(() for _ in locations)
+        elif use_length:
             # The reserve is applied to the projected length, once. At the resulting
             # offset the physical clearance is checked against the real silhouette.
             length = shape.bounds[2] - shape.bounds[0]
@@ -845,12 +887,18 @@ class AutomaticOffsetEstimator:
             for (x, y), allowed in zip(centers, intervals, strict=True):
                 point = Point(x, y)
                 full_hit = shape.covers(point) and boundary.distance(point) >= clearance - EPS
-                full_hit = full_hit and any(lo - EPS <= x <= hi + EPS for lo, hi in allowed)
+                full_hit = full_hit and (
+                    fixed or any(lo - EPS <= x <= hi + EPS for lo, hi in allowed)
+                )
                 full_weights.append(float(full_hit))
-            active_nozzles = tuple(
-                m.nozzle_index
-                for i, m in enumerate(group)
-                if any(full_weights[i * config.opening_count : (i + 1) * config.opening_count])
+            active_nozzles = (
+                fixed_nozzles
+                if fixed
+                else tuple(
+                    m.nozzle_index
+                    for i, m in enumerate(group)
+                    if any(full_weights[i * config.opening_count : (i + 1) * config.opening_count])
+                )
             )
             weights = tuple(
                 weight if nozzle in active_nozzles else 0.0
@@ -884,7 +932,7 @@ class AutomaticOffsetEstimator:
                 offset_length_m=length,
             )
 
-        if not use_length:
+        if not fixed and not use_length:
             offset = (
                 _centered_offset(boundaries, evaluate)
                 if along_x
@@ -892,7 +940,8 @@ class AutomaticOffsetEstimator:
             )
         impact = evaluate(offset)
         if (
-            not use_length
+            not fixed
+            and not use_length
             and mechanics is not None
             and (impact.lever_arm_m <= EPS or not any(impact.weights))
         ):

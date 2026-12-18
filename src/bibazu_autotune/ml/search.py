@@ -1,15 +1,18 @@
 """Evaluate a grid of SPS setpoints for a fixed analytical setup."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
 from ..recipes import LIMITS
 from .features import (
+    ANALYTICAL_TRAINING,
+    AXIS_VERSIONS,
+    BASE_VERSION_BY_FILL,
     BASE_VERSION_BY_RESIDUAL,
     FEATURE_VERSION,
-    FILL_VERSION,
-    NO_ANALYTICAL_PRESSURE_VERSION,
+    FIXED_SETUP_METHOD,
+    NO_ANALYTICAL_PRESSURE_VERSIONS,
     feature_list,
     setpoint,
 )
@@ -84,20 +87,34 @@ def score_grid(model, context, pressure, duration):
     from threadpoolctl import threadpool_limits
 
     pressures, durations = grid_axes(pressure, duration)
+    analytical = getattr(model, "metadata", {}).get(ANALYTICAL_TRAINING)
+    if analytical is not None:
+        if analytical.get("method") != FIXED_SETUP_METHOD:
+            raise ValueError("Unbekannte analytische Berechnungsgrundlage des ML-Modells.")
+        if context.fixed_setup is None:
+            raise ValueError("STL und Versuchsaufbau für die Neuberechnung fehlen.")
+        context = replace(
+            context.fixed_setup(coefficients=analytical["coefficients"]),
+            conveyor_speed_mm_per_sec=context.conveyor_speed_mm_per_sec,
+            delay_ms=context.delay_ms,
+        )
     version = getattr(model, "feature_version", FEATURE_VERSION)
     columns = feature_list(version)
     residual = version in BASE_VERSION_BY_RESIDUAL
     base_version = BASE_VERSION_BY_RESIDUAL.get(version, version)
-    fills = context.fill_values() if base_version == FILL_VERSION else ()
+    axes = context.axis_values() if version in AXIS_VERSIONS else ()
+    fills = context.fill_values() if base_version in BASE_VERSION_BY_FILL else ()
     rows = []
     analytical_by_duration = {}
     for duration_ms in durations:
-        if version == NO_ANALYTICAL_PRESSURE_VERSION:
-            rows.extend(context.row_without_analytical_pressure(p, duration_ms) for p in pressures)
+        if version in NO_ANALYTICAL_PRESSURE_VERSIONS:
+            rows.extend(
+                context.row_without_analytical_pressure(p, duration_ms) + axes for p in pressures
+            )
             continue
         reference = context.analytical_gauge(duration_ms)
         analytical_by_duration[duration_ms] = reference
-        extra = fills + ((context.reference_sps_mbar(reference),) if residual else ())
+        extra = axes + fills + ((context.reference_sps_mbar(reference),) if residual else ())
         rows.extend(context.row(value, duration_ms, reference) + extra for value in pressures)
 
     matrix = np.asarray(rows, dtype=float)

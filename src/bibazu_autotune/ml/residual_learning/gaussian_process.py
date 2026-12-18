@@ -9,7 +9,7 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.utils.validation import check_is_fitted, validate_data
 
 from ..artifacts import FLIP_CLASSES
-from ..features import RESIDUAL_FILL_VERSION, RESIDUAL_VERSION, feature_list
+from ..features import RESIDUAL_FEATURE_WIDTHS
 from ..probit import laplace_posterior, latent_moments
 from .prior import physical_probabilities, residual_inputs
 
@@ -49,10 +49,7 @@ class ResidualGaussianProcessClassifier(ClassifierMixin, BaseEstimator):
 
     def fit(self, X, y):
         X, y = validate_data(self, X, y, dtype=np.float64)
-        if X.shape[1] not in (
-            len(feature_list(RESIDUAL_VERSION)),
-            len(feature_list(RESIDUAL_FILL_VERSION)),
-        ):
+        if X.shape[1] not in RESIDUAL_FEATURE_WIDTHS:
             raise ValueError("Der Residual-GP benötigt einen SPS-Referenzdruck je Versuch.")
         observed = set(y)
         if not observed.issubset(FLIP_CLASSES) or "flipped" not in observed or len(observed) < 2:

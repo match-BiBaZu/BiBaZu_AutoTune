@@ -44,6 +44,7 @@ def test_parameter_sections_show_their_controls_without_changing_values(offline_
                 "offset_inset_fraction",
                 "half_hit_lower",
                 "half_hit_upper",
+                "cylinder_distance_loss_factor",
             )
         ],
         "pressure": [

@@ -55,9 +55,12 @@ Der **Residual-Gaußprozess (OvR)** unter **Residual Learning** verwendet den
 SPS-Referenzdruck der ersten Kippkante als Ausgangspunkt und lernt aus den
 Versuchen die Wahrscheinlichkeiten der vollständigen Zieldrehung. Sein Raster
 zeigt den Referenzdruck je Impulsdauer im Tooltip.
-Das geladene Modell bestimmt den Merkmalsatz. `physics-v1` verwendet zwölf Eingaben.
-`physics-fill-2x2x2-v1` ergänzt acht Füllgrade der STL in der Ausgangspose.
-`residual-v1` und `residual-fill-2x2x2-v1` ergänzen den SPS-Referenzdruck.
+Das geladene Modell bestimmt den Merkmalsatz. `physics-axis-v1` verwendet 15 Eingaben,
+darunter drei binäre Merkmale für die Kippachse X, Y oder Z.
+`physics-fill-2x2x2-axis-v1` ergänzt acht Füllgrade der STL in der Ausgangspose.
+`residual-axis-v1` und `residual-fill-2x2x2-axis-v1` ergänzen den SPS-Referenzdruck.
+Vorhandene Modelle mit den bisherigen Merkmalsätzen können weiter verwendet werden.
+Für die Erkennung achsenspezifischer Einflüsse ist ein neues Training erforderlich.
 `H` zeigt von der aktiven Bandfläche weg, `L` folgt der Kippkante im vorgesehenen
 Drehsinn und `Q = H × L`. In Namen wie `fill_h1_q0_l1` steht 0 für die untere
 Koordinatenhälfte und 1 für die obere. Die Füllgrade gelten für das gesamte

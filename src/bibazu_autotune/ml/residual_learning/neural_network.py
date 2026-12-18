@@ -14,7 +14,7 @@ from sklearn.utils import check_random_state
 from sklearn.utils.validation import check_is_fitted, validate_data
 
 from ..artifacts import FLIP_CLASSES
-from ..features import RESIDUAL_FILL_VERSION, RESIDUAL_VERSION, feature_list
+from ..features import RESIDUAL_FEATURE_WIDTHS
 from .prior import physical_probabilities, residual_inputs
 
 
@@ -40,10 +40,7 @@ class ResidualMLPClassifier(ClassifierMixin, BaseEstimator):
 
     def fit(self, X, y):
         X, y = validate_data(self, X, y, dtype=np.float64)
-        if X.shape[1] not in (
-            len(feature_list(RESIDUAL_VERSION)),
-            len(feature_list(RESIDUAL_FILL_VERSION)),
-        ):
+        if X.shape[1] not in RESIDUAL_FEATURE_WIDTHS:
             raise ValueError("Das Residual-MLP benötigt einen SPS-Referenzdruck je Versuch.")
         if not isinstance(self.prior_weight, Real) or not 0 <= self.prior_weight <= 1:
             raise ValueError("Das Physikgewicht muss zwischen 0 und 1 liegen.")

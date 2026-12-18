@@ -70,6 +70,25 @@ def analyzed_body(tmp_path):
     return analysis, ctx, orient_body(analysis, ctx)
 
 
+def test_fixed_offset_uses_recorded_nozzles_even_when_auto_selection_differs(tmp_path):
+    _, _, body = analyzed_body(tmp_path)
+    config = configured()
+    turn = Turn("y", 90)
+    mount = next(m for m in config.mounts if m.array_index == 2 and m.nozzle_index == 1)
+    mechanics = tipping_mechanics(body, turn, mount, config)
+    estimator = AutomaticOffsetEstimator()
+    automatic = estimator.estimate(body, turn, mount, mechanics, config)
+    offset = automatic.offset_m - 0.001
+    fixed = estimator.at_offset(body, turn, mount, mechanics, config, offset, (1,))
+    assert fixed.offset_m == offset
+    assert fixed.active_nozzles == (1,)
+    assert all(nozzle == 1 for nozzle, _ in fixed.opening_ids)
+    assert fixed.points_m[0][0] == pytest.approx(automatic.points_m[0][0] + 0.001)
+    inactive_reference = estimator.at_offset(body, turn, mount, mechanics, config, offset, (2,))
+    assert inactive_reference.active_nozzles == (2,)
+    assert inactive_reference.area_eff_m2 == 0
+
+
 def test_gravity_and_default_mounts():
     config = ModelConfiguration()
     assert config.gravity[0] == pytest.approx(-9.81 * math.sin(math.radians(2.2)))
