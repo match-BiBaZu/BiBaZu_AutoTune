@@ -360,6 +360,13 @@ vor dem Kipppunkt oder ein vor dem Kipppunkt endender Drehwinkel sperren die Dru
 Mehrstufige Routen werden noch nicht berechnet. Bei mehrdeutigen manuellen Posen
 werden Achse und Drehsinn im Dialog auf der Hauptseite bestätigt; sie müssen zur Zielpose passen.
 
+Ein eindeutiger Auflagepunkt kann die vorgegebene Kippachse auch bei eckigen
+Bauteilen festlegen. Blockiert ein Überhang die Drehung, sucht AutoTune einen
+tragenden Abschnitt mit konstantem Querschnitt. Das bis zum Bauteilende verlängerte
+Profil bestimmt die feste Ersatzachse. Masse, Schwerpunkt, Trägheit, Strahltreffer
+und Freigängigkeitsprüfung basieren auf der Original-STL. Die Ergebnisdetails zeigen
+den Profilabschnitt, wenn die Ersatzachse verwendet wird.
+
 Bei einer erkannten kreisförmigen Stirnfläche kann der Kontakt ein Punkt am
 Stirnrand oder am Ende des Mantelkontakts sein. Durch diesen Punkt `P` verläuft
 die feste Kippachse in Richtung der vorgegebenen Drehachse `e`. Die Gerade lautet

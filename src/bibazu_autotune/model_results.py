@@ -213,6 +213,11 @@ class CalculationResultsWidget(QWidget):
         lines.append("SPS-Offset 0 mm: Mitte der Referenzdüse an der Bauteilvorderkante.")
         if c.mechanics:
             m = c.mechanics
+            if m.bearing_profile_length_m is not None:
+                lines.append(
+                    f"Ersatzprisma für die Kippachse · tragender Profilabschnitt "
+                    f"{m.bearing_profile_length_m * 1000:.6g} mm"
+                )
             if m.edge_m is None:
                 lines.append(
                     f"Kontaktpunkt [mm]: {vector(m.pivot_m)} · Kippachse {c.turn.axis.upper()}"

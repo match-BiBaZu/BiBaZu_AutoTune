@@ -16,7 +16,7 @@ import numpy as np
 from shapely import LineString, Point, Polygon, polygons, union_all
 from shapely.errors import GEOSException
 
-from .geometry import MeshAnalysis, Tensor, Vector
+from .geometry import MeshAnalysis, Tensor, Vector, bearing_profile_length
 from .orientation_animation import multiply
 from .pressure_scaling import (
     DEFAULT_PRESSURE_SCALE_A,
@@ -99,7 +99,7 @@ class ModelConfiguration:
     gravity_m_s2: float = 9.81
     uphill_deg: float = 2.2
     cross_slope_deg: float = 45.0
-    contact_tolerance_m: float = 1e-6
+    contact_tolerance_m: float = 0.00005  # Match the 0.05 mm band for observed roadmap poses.
     half_hit_lower: float = 0.25
     half_hit_upper: float = 0.75
     pressure_scale_a: float = DEFAULT_PRESSURE_SCALE_A
@@ -293,10 +293,19 @@ def resolve_turn(context: dict, config: ModelConfiguration) -> Turn:
             raise ValueError("Manuelle Achse/Drehwinkel passen nicht zur bestätigten Zielpose.")
         return Turn(config.manual_axis, config.manual_angle_deg)
     commands = context.get("commands", [])
+    actuation = context.get("actuation")
     if commands:
         axis, angle = commands[0].get("axis"), commands[0].get("signed_angle_deg")
-    elif context.get("actuation") in ("free_x", "free_y", "free_z"):
-        axis, angle = context["actuation"][-1], context.get("signed_angle_deg")
+    elif actuation in (
+        "free_x",
+        "free_y",
+        "free_z",
+        "floor_main_pos_x",
+        "floor_main_neg_x",
+        "wall_main_pos_x",
+        "wall_main_neg_x",
+    ):
+        axis, angle = actuation[-1], context.get("signed_angle_deg")
     else:
         axis, angle = None, None
     if axis is not None and angle is not None:
@@ -452,6 +461,13 @@ class TippingMechanics:
     inertia_axis_kg_m2: float
     delta_h_m: float
     tipping_angle_deg: float
+    bearing_profile_length_m: float | None = None
+
+
+class _SupportPenetration(ValueError):
+    def __init__(self, planes):
+        super().__init__("Kippbewegung durchdringt vor dem Kipppunkt eine Auflagefläche.")
+        self.planes = planes
 
 
 def tipping_mechanics(
@@ -460,7 +476,38 @@ def tipping_mechanics(
     """Find the pivot, energy barrier and inertia for the requested rotation."""
     if body.circular_ends and "xyz"[body.circular_ends[0].axis_index] == turn.axis:
         raise ValueError("Drehung um die Längsachse des runden Bauteils gesperrt.")
-    pivot, edge_end = _contact_edge(body, turn, mount, config.contact_tolerance_m)
+    tolerance = config.contact_tolerance_m
+    axis_index, normal_index = "xyz".index(turn.axis), "xyz".index(mount.normal_axis)
+    transverse = next(i for i in range(3) if i not in (axis_index, normal_index))
+    direction = np.cross(np.eye(3)[transverse], np.eye(3)[normal_index]) @ turn.direction
+    pivot, edge_end = _contact_edge(
+        body, axis_index, normal_index, transverse, direction, tolerance
+    )
+    try:
+        return _mechanics_about(body, turn, pivot, edge_end, config)
+    except _SupportPenetration as penetration:
+        if body.circular_ends or normal_index not in penetration.planes:
+            raise
+        coordinates = body.vertices[:, transverse]
+        outer = float(coordinates.min() if direction > 0 else coordinates.max())
+        shift = outer - pivot[transverse]
+        if abs(shift) <= tolerance:
+            raise
+        length = bearing_profile_length(
+            body.vertices, body.faces, transverse, normal_index, pivot[transverse], tolerance
+        )
+        if length is None:
+            raise
+
+    # Extending the bearing profile translates its contact line along the support plane.
+    # The original mesh remains the basis for mass, inertia, clearance and jet coverage.
+    extension = np.eye(3)[transverse] * shift
+    end = edge_end + extension if edge_end is not None else None
+    mechanics = _mechanics_about(body, turn, pivot + extension, end, config)
+    return replace(mechanics, bearing_profile_length_m=length)
+
+
+def _mechanics_about(body, turn, pivot, edge_end, config):
     axis = turn.direction
     center_offset = body.center - pivot
     perpendicular = center_offset - axis * np.dot(axis, center_offset)
@@ -496,16 +543,13 @@ def tipping_mechanics(
     )
 
 
-def _contact_edge(body, turn, mount, tolerance):
-    """Select the straight edge or round contact point on the required side."""
-    axis_index, normal_index = "xyz".index(turn.axis), "xyz".index(mount.normal_axis)
-    transverse = next(i for i in range(3) if i not in (axis_index, normal_index))
-    normal = np.eye(3)[normal_index]
-    axis = turn.direction
+def _contact_edge(body, axis_index, normal_index, transverse, direction, tolerance):
+    """Select the straight edge or contact point on the required side."""
     contact = body.vertices[np.abs(body.vertices[:, normal_index]) <= tolerance]
-    coefficient = float(np.dot(np.cross(np.eye(3)[transverse], normal), axis))
+    if not len(contact):
+        raise ValueError("Kein Auflagekontakt für die vorgesehene Kippkante vorhanden.")
     coordinate = contact[:, transverse]
-    extreme = coordinate.argmin() if coefficient > 0 else coordinate.argmax()
+    extreme = coordinate.argmin() if direction > 0 else coordinate.argmax()
     bound = coordinate[extreme]
     edge = contact[np.abs(contact[:, transverse] - bound) <= tolerance]
     for circular_end in body.circular_ends:
@@ -515,7 +559,13 @@ def _contact_edge(body, turn, mount, tolerance):
             return pivot, None
     lo, hi = edge[:, axis_index].min(), edge[:, axis_index].max()
     if hi - lo <= tolerance:
-        raise ValueError("Keine eindeutige geradlinige Kontakt-/Kippkante entlang der Kippachse.")
+        if not len(body.faces) or body.faces.min() < 0 or body.faces.max() >= len(body.vertices):
+            raise ValueError(
+                "Keine eindeutige geradlinige Kontakt-/Kippkante entlang der Kippachse."
+            )
+        pivot = contact[extreme].copy()
+        pivot[normal_index] = 0.0
+        return pivot, None
     pivot = np.zeros(3)
     pivot[transverse], pivot[axis_index] = bound, lo
     end = pivot.copy()
@@ -544,6 +594,7 @@ def _check_support_clearance(vertices, pivot, axis, tipping_angle, tolerance):
     cosine = relative - parallel
     sine = np.cross(axis, relative)
     constant = pivot + parallel
+    penetrated_planes = []
     for coord in (1, 2):
         minima = np.minimum(
             vertices[:, coord],
@@ -558,7 +609,9 @@ def _check_support_clearance(vertices, pivot, axis, tipping_angle, tolerance):
             constant[inside, coord] - np.hypot(cosine[inside, coord], sine[inside, coord]),
         )
         if np.min(minima) < -tolerance:
-            raise ValueError("Kippbewegung durchdringt vor dem Kipppunkt eine Auflagefläche.")
+            penetrated_planes.append(coord)
+    if penetrated_planes:
+        raise _SupportPenetration(penetrated_planes)
 
 
 @dataclass(frozen=True)

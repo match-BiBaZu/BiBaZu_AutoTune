@@ -6,10 +6,13 @@ import hashlib
 import io
 import math
 from dataclasses import dataclass, field
+from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
 import trimesh
+from shapely import Polygon, get_parts, linestrings, polygonize, union_all
+from shapely.errors import GEOSException
 
 Vector = tuple[float, float, float]
 Tensor = tuple[Vector, Vector, Vector]
@@ -74,6 +77,67 @@ def _vector(array) -> Vector:
 
 def _tensor(array) -> Tensor:
     return tuple(_vector(row) for row in array)
+
+
+def _section_polygon(mesh, axis, position, columns, grid_size):
+    direction = np.eye(3)[axis]
+    segments = trimesh.intersections.mesh_plane(mesh, direction, position * direction)
+    lines = union_all(linestrings(segments[:, :, columns]), grid_size=grid_size)
+    cells = get_parts(polygonize(get_parts(lines)))
+    # Polygonize returns the interior cells of holes as well as the surrounding material.
+    holes = [Polygon(ring) for cell in cells for ring in cell.interiors]
+    return union_all(
+        [
+            cell
+            for cell in cells
+            if sum(h.contains(cell.representative_point()) for h in holes) % 2 == 0
+        ]
+    )
+
+
+def bearing_profile_length(vertices, faces, transverse, normal, contact, tolerance):
+    """Find the longest constant bearing section adjacent to the real contact."""
+    mesh = trimesh.Trimesh(vertices=vertices, faces=faces, process=False)
+    columns = [i for i in range(3) if i != transverse]
+    normal_column = columns.index(normal)
+    coordinates = np.sort(vertices[:, transverse])
+    groups = np.split(coordinates, np.flatnonzero(np.diff(coordinates) > tolerance) + 1)
+    levels = [float(np.median(group)) for group in groups]
+    grid_size = tolerance * 1e-4
+    bearing = []
+
+    def matches(reference, section):
+        return (
+            section.geom_type == "Polygon"
+            and section.is_valid
+            and abs(section.bounds[normal_column]) <= tolerance
+            and len(section.interiors) == len(reference.interiors)
+            and section.boundary.hausdorff_distance(reference.boundary) <= tolerance
+        )
+
+    try:
+        for start, end in pairwise(levels):
+            span = end - start
+            sections = [
+                _section_polygon(mesh, transverse, start + fraction * span, columns, grid_size)
+                for fraction in (0.25, 0.5, 0.75)
+            ]
+            middle = sections[1]
+            if middle.geom_type != "Polygon" or not all(matches(middle, p) for p in sections):
+                continue
+            if bearing and bearing[-1][1] == start:
+                previous_start, _, reference = bearing[-1]
+                if all(matches(reference, p) for p in sections):
+                    bearing[-1] = (previous_start, end, reference)
+                    continue
+            bearing.append((start, end, middle))
+    except GEOSException:
+        return None
+
+    spans = [
+        end - start for start, end, _ in bearing if start - tolerance <= contact <= end + tolerance
+    ]
+    return max(spans, default=None)
 
 
 def analyze_stl(path: str | Path, unit="mm", density=None) -> MeshAnalysis:

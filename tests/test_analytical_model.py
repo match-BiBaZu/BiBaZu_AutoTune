@@ -1,5 +1,6 @@
 import math
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -612,6 +613,45 @@ def test_unsymmetric_prism_uses_mass_center_not_bounding_box(tmp_path):
     assert mechanics.inertia_axis_kg_m2 == pytest.approx(expected)
     impact = AutomaticOffsetEstimator().estimate(body, Turn("y", 90), mount, mechanics, config)
     assert impact.center_offsets_m[0] != impact.com_offsets_m[0]
+
+
+@pytest.mark.parametrize("with_command", [False, True])
+def test_dl2i_observed_pose_recovers_longitudinal_tipping_edge(with_command):
+    # Original Dl2i geometry and observed poses from StableComponentRoadmaps.
+    path = Path(__file__).parent / "fixtures" / "workpieces" / "Dl2i.stl"
+    analysis = analyze_stl(path, density=1150)
+    angle = -119.97518992347548
+    context = {
+        "part_name": "Dl2i",
+        "source_pose_id": 0,
+        "target_pose_id": 2,
+        "source_quaternion_xyzw": [
+            -0.18266748391818077,
+            0.6831261784695812,
+            -0.18263793985825674,
+            0.6830919392972509,
+        ],
+        "target_quaternion_xyzw": [
+            0.6828675870320825,
+            0.18361846768479345,
+            -0.6828852703863657,
+            -0.18342252968327002,
+        ],
+        "actuation": "floor_main_neg_x",
+        "signed_angle_deg": angle,
+    }
+    if with_command:
+        context["commands"] = [{"axis": "x", "signed_angle_deg": angle}]
+
+    result = AutotunePipeline().prepare(analysis, context, parameters())
+    assert not result.missing
+    candidate = next(c for c in result.candidates if c.key == (2, 4))
+    assert candidate.status == "ready", candidate.message
+    assert math.dist(*candidate.mechanics.edge_m) == pytest.approx(0.08)
+    assert candidate.mechanics.tipping_angle_deg == pytest.approx(104.95, abs=0.01)
+    assert candidate.impact.active_nozzles == (4, 5, 6)
+    assert candidate.impact.offset_m == pytest.approx(0.05928, abs=1e-5)
+    assert candidate.pressure.gauge_pa == pytest.approx(44378, abs=10)
 
 
 def test_full_mesh_and_pressure_limits(tmp_path):
