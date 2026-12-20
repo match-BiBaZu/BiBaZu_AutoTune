@@ -12,10 +12,11 @@ from bibazu_autotune.model_panel import ModelPanel
 from bibazu_autotune.preparation import AutotuneSettingsPage
 
 
-def test_missing_file_uses_1200_and_does_not_create_settings(tmp_path):
+def test_missing_file_uses_model_defaults_and_does_not_create_settings(tmp_path):
     path = tmp_path / "settings/defaults.json"
     defaults = ModelDefaultsStore(path).load()
-    assert defaults.density_kg_m3 == 1200
+    assert defaults.density_kg_m3 == 1294
+    assert defaults.configuration.distance_m == 0.0174
     assert defaults.configuration == ModelConfiguration()
     assert not path.exists()
 
@@ -157,14 +158,14 @@ def test_atomic_write_failure_preserves_previous_values(tmp_path, monkeypatch):
 def test_gui_density_location_initial_mass_and_restart_defaults(offline_window, tmp_path):
     window, services, errors, wait = offline_window
     dialog, panel = window.autotune_settings, window.autotune_settings.model_panel
-    assert panel.density.text() == "1200"
+    assert panel.density.text() == "1294"
     assert panel.isAncestorOf(dialog.density)
     assert dialog.pages.widget(1).isAncestorOf(dialog.density)
     source = write_box(tmp_path / "box.stl")
     dialog.set_mesh(source)
     wait(lambda: dialog.analysis is not None)
-    assert dialog.analysis.material.density_kg_m3 == 1200
-    assert dialog.analysis.material.mass_kg == pytest.approx(0.0288)
+    assert dialog.analysis.material.density_kg_m3 == 1294
+    assert dialog.analysis.material.mass_kg == pytest.approx(0.031056)
     panel.density.setText("1250")
     wait(lambda: dialog.analysis is not None)
     panel.fields["drag_coefficient"][0].setValue(0.8)
@@ -218,7 +219,7 @@ def test_corrupt_defaults_fall_back_visibly_in_gui(offline_window, tmp_path):
     path = tmp_path / "bad.json"
     path.write_text("broken", "utf-8")
     panel = ModelPanel(defaults_path=path)
-    assert panel.density.text() == "1200"
+    assert panel.density.text() == "1294"
     assert "nicht geladen" in panel.parameters_status.text()
     assert "nicht geladen" in panel.mounts_status.text()
     panel.save_parameters_button.click()

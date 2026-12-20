@@ -173,6 +173,7 @@ def test_relative_gui_results_transfer_and_invalidation(offline_window, tmp_path
     path = tmp_path / "operator.stl"
     trimesh.creation.box(extents=[80, 30, 5]).export(path)
     panel.fields["distance_m"][0].setValue(17.4)
+    panel.density.setText("1200")
     analysis = analyze_stl(path, density=1200)
     select_manual(window, analysis)
     window.editor.speed.setValue(100)

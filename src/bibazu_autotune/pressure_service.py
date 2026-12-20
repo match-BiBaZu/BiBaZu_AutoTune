@@ -18,7 +18,8 @@ from fastapi.responses import JSONResponse
 
 from .api_models import Parameters, PressureTestRequest, TrainingPulseRequest
 from .api_runtime import ApiError, LocalApiServer, SessionLease, SessionRequest
-from .plc import AdsBackend, PlcConfig
+from .plc import AdsBackend
+from .plc_config import PlcConfig, add_plc_arguments
 from .plc_control_lease import PlcControlLease
 from .pressure_test_runner import PressureTestRunner
 
@@ -469,13 +470,6 @@ class PressureService:
             return self.submit(x_session_id, "pressure_test_abort", body.request_id)
 
         return app
-
-
-def add_plc_arguments(parser):
-    defaults = PlcConfig()
-    parser.add_argument("--plc-ip", default=defaults.ip)
-    parser.add_argument("--ams-net-id", default=defaults.ams_net_id)
-    parser.add_argument("--ads-port", type=int, default=defaults.port)
 
 
 def configured_service(args):

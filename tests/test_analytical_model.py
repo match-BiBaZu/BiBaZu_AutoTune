@@ -452,7 +452,7 @@ def test_longitudinal_row_offsets_center_maximal_region(tmp_path):
 @pytest.mark.parametrize("gauge_pa", [0, 5000, 40000, 80000])
 def test_drag_force_matches_reference_equation_5_3(c_c, gauge_pa):
     config = ModelConfiguration(
-        drag_coefficient=0.9, mesh_coefficient=0.6, concentricity_coefficient=c_c
+        distance_m=0.025, drag_coefficient=0.9, mesh_coefficient=0.6, concentricity_coefficient=c_c
     )
     # Independent direct transcription of (5.3), not using drag_factor or jet_radius_m.
     p_0, p_1, A_st = 101300 + gauge_pa, 101300, 0.0002
@@ -471,7 +471,7 @@ def test_drag_force_matches_reference_equation_5_3(c_c, gauge_pa):
 
 
 def test_concentricity_halves_to_quarter_force_and_one_preserves_previous_force():
-    config = ModelConfiguration()
+    config = ModelConfiguration(distance_m=0.025)
     previous_force = 0.02300857996507076  # Captured before adopting c_c**2.
     assert drag_force(40000, 0.0002, config) == pytest.approx(previous_force, rel=1e-12)
     assert drag_force(
@@ -489,7 +489,9 @@ def test_concentricity_square_overflow_is_reported_as_value_error(c_c):
 @pytest.mark.parametrize("pulse_ms", [10, 100, 500])
 def test_pressure_inverse_matches_force_without_clipping(tmp_path, pulse_ms, c_c):
     _, _, body = analyzed_body(tmp_path)
-    config = configured(uphill_deg=0, cross_slope_deg=0, concentricity_coefficient=c_c)
+    config = configured(
+        distance_m=0.025, uphill_deg=0, cross_slope_deg=0, concentricity_coefficient=c_c
+    )
     mount = next(m for m in config.mounts if m.array_index == 2 and m.nozzle_index == 1)
     mechanics = tipping_mechanics(body, Turn("y", 90), mount, config)
     impact = AutomaticOffsetEstimator().estimate(body, Turn("y", 90), mount, mechanics, config)
@@ -643,7 +645,12 @@ def test_dl2i_observed_pose_recovers_longitudinal_tipping_edge(with_command):
     if with_command:
         context["commands"] = [{"axis": "x", "signed_angle_deg": angle}]
 
-    result = AutotunePipeline().prepare(analysis, context, parameters())
+    mounts = tuple(
+        replace(mount, row_center_m=0.01244) if mount.rotation_axis == "x" else mount
+        for mount in ModelConfiguration().mounts
+    )
+    config = ModelConfiguration(distance_m=0.025, mounts=mounts)
+    result = AutotunePipeline().prepare(analysis, context, parameters(), config)
     assert not result.missing
     candidate = next(c for c in result.candidates if c.key == (2, 4))
     assert candidate.status == "ready", candidate.message

@@ -227,7 +227,7 @@ die Reihe im sichtbaren Fenster. Der normale Aufruf wartet auf den Startbutton.
 
    | Bereich | Einstellungen |
    | --- | --- |
-   | **Material und Kippen** | Dichte (Standard 1200 kg/m³), Schwerkraft, Neigung und Kontakt-Toleranz |
+   | **Material und Kippen** | Dichte (Standard 1294 kg/m³), Schwerkraft, Neigung und Kontakt-Toleranz |
    | **Düsen und Luftstrahl** | Öffnungen, Durchmesser, Teilung, Breiten, Abstand und Strahlöffnungswinkel |
    | **Treffer und Offset** | Treffergewichte, Randabstand, relative Einrückung und feste Reserve |
    | **Analytischer Druck** | Strömungsbeiwerte, Isentropenexponent und Umgebungsdruck |
@@ -283,9 +283,10 @@ die von Düse **4**. Jede Düse hat weiterhin acht gemeinsam gespeiste Öffnunge
 | 2, 4 | Y | X | +Z, normal zu Z=0 |
 
 Diese Zuordnung und die Reihenmitte relativ zur Rinnenkante sind unter
-**Montage je Array/Düse** einstellbar. Die bestätigten Montagevorgaben sind
-**12,44 / 37,32 / 62,20 mm** für die Reihenmitten der Düsen 1–3. Düsen 4–6
-liegen jeweils **12,44 mm** quer zur Fahrtrichtung von der Rinnenkante entfernt.
+**Montage je Array/Düse** einstellbar. Die Standardwerte der Düsen 1–3 sind
+**12,44 / 37,32 / 62,20 mm**. Für die X-Düsen 4–6 beträgt die Reihenmitte
+standardmäßig **0 mm**. Für die automatische X-Offsetberechnung muss die
+eingetragene Reihenmitte einen vollständigen Strahltreffer mit Randabstand ermöglichen.
 Die Außenkante des Düsenblocks ist mit der inneren Rinnenkante ausgerichtet;
 die Maße verwenden somit denselben Nullpunkt wie die Bauteilpositionierung.
 Für Y/Z bezeichnet die Reihenmitte die Mitte der quer zur Fahrtrichtung liegenden
@@ -317,11 +318,11 @@ Der Abstand von erster zu letzter Lochmitte ist damit **7 × 2,8 = 19,6 mm**;
 die Außenbreite über die Öffnungskanten beträgt **19,6 + 0,8 = 20,4 mm**.
 Beide Breiten werden in der GUI getrennt angezeigt. Sie bezeichnen die Öffnungen,
 während **24,88 mm** der Abstand zwischen zwei Düsenmitten ist.
-Die weiteren Vorgaben bleiben 25 mm Düse–Bauteil-Abstand, 20° Strahlöffnungswinkel,
-1 mm zusätzlichem Randabstand und **10 % Einrückung je Seite für Y/Z**,
-c_d=1, c_m=0,47, c_c=1, κ=1,4, 1,013 bar absolutem
-Umgebungsdruck und g=9,81 m/s². Außenbreite und Teilung werden gekoppelt editiert;
-der Abstand zwischen erster und letzter Lochmitte wird daraus berechnet. Der Konzentrizitätsfaktor
+Weitere Vorgaben sind **17,4 mm Düse–Bauteil-Abstand**, 20° Strahlöffnungswinkel,
+1 mm zusätzlicher Randabstand, **10 % Einrückung je Seite für Y/Z**,
+c_d=1, c_m=0,47, c_c=1, κ=1,4, 1,013 bar absoluter Umgebungsdruck und g=9,81 m/s².
+Außenbreite und Teilung werden gekoppelt editiert.
+Der Abstand zwischen erster und letzter Lochmitte wird daraus berechnet. Der Konzentrizitätsfaktor
 c_c ist ein expliziter Faktor und wird nicht aus einem einzelnen Bauteilradius abgeleitet.
 
 **Startwerte speichern:** **Modellwerte aller Bereiche als Standard speichern**
@@ -339,8 +340,8 @@ werden im jeweiligen Bereich angezeigt; eine beschädigte Datei wird nicht still
 überschrieben. Weder das Speichern noch das Laden schreibt SPS-Parameter.
 Alte Standarddateien (Version 1, bisher acht Montagepositionen) werden beim Laden
 im Speicher auf 24 Positionen ergänzt. Gespeicherte Maße für Düse 1/4 bleiben erhalten;
-fehlende Positionen verwenden die bestätigten Montagevorgaben. Gespeicherte persönliche
-Modellparameter haben weiterhin Vorrang vor den Programmvorgaben. Erst bewusstes
+fehlende Positionen verwenden die Programmvorgaben. Lokal gespeicherte Modell- und
+Montagewerte haben Vorrang vor den Programmvorgaben. Erst bewusstes
 Speichern schreibt das erweiterte Standardformat Version 2. Testreihen,
 SPS-API und Pressure-Profilversion 13 bleiben unverändert.
 

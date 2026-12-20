@@ -71,7 +71,7 @@ def default_mounts() -> tuple[NozzleMount, ...]:
                     row_center_m=DEFAULT_ROW_CENTER_M
                     + (nozzle_index - 1) * DEFAULT_NOZZLE_SPACING_M
                     if nozzle_index <= 3
-                    else DEFAULT_ROW_CENTER_M,
+                    else 0.0,
                     longitudinal_offset_m=(nozzle_index - 4) * DEFAULT_NOZZLE_SPACING_M
                     if nozzle_index >= 4
                     else 0.0,
@@ -85,7 +85,7 @@ class ModelConfiguration:
     opening_count: int = 8
     diameter_m: float = 0.0008
     pitch_m: float = 0.0028
-    distance_m: float = 0.025
+    distance_m: float = 0.0174
     spread_angle_deg: float = 20.0
     margin_m: float = 0.001
     offset_safety_m: float = 0.005

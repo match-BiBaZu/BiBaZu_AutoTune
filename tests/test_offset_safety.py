@@ -55,7 +55,9 @@ def test_offset_reserve_respects_holes_and_rejects_short_surface_intervals():
 
 def test_short_part_is_blocked_if_reserve_does_not_fit(tmp_path):
     analysis = analyze_stl(write_box(tmp_path / "short.stl"), density=1200)
-    config = ModelConfiguration(uphill_deg=0, cross_slope_deg=0, offset_strategy="fixed")
+    config = ModelConfiguration(
+        distance_m=0.025, uphill_deg=0, cross_slope_deg=0, offset_strategy="fixed"
+    )
     config = replace(config, mounts=tuple(replace(m, row_center_m=0.015) for m in config.mounts))
     result = AnalyticalModel().evaluate(analysis, pose(), parameters(), config)
     assert len(result) == 2

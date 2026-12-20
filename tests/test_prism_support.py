@@ -49,7 +49,7 @@ def test_dl1a_uses_fixed_prism_axis_and_shares_pressure_with_ml(
         "target_quaternion_xyzw": DL1A_POSES[target],
         "commands": [{"axis": axis, "signed_angle_deg": angle}],
     }
-    config = ModelConfiguration()
+    config = ModelConfiguration(distance_m=0.025)
     params = parameters()
     result = AutotunePipeline().prepare(analysis, context, params, config)
     assert not result.missing

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .analytical_model import ModelConfiguration, NozzleMount, default_mounts
 
-DEFAULT_DENSITY_KG_M3 = 1200.0
+DEFAULT_DENSITY_KG_M3 = 1294.0
 PARAMETER_FIELDS = {f.name for f in fields(ModelConfiguration)} - {
     "mounts",
     "manual_axis",

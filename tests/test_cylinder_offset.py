@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 import trimesh
 from test_engine import parameters
@@ -77,7 +79,11 @@ def test_standing_offset_is_stable_when_a_facet_aligns_with_the_pivot(cylinder):
 def test_longitudinal_cylinder_uses_same_row_centering_as_matching_box(cylinder, tmp_path):
     source = rotate([0, 0, 0, 1], "y", 90)
     context = context_for(cylinder, "x", 90, source=source)
-    config = ModelConfiguration()
+    mounts = tuple(
+        replace(mount, row_center_m=0.01244) if mount.rotation_axis == "x" else mount
+        for mount in ModelConfiguration().mounts
+    )
+    config = ModelConfiguration(mounts=mounts)
     result = AnalyticalModel().evaluate(cylinder, context, parameters(), config)[0]
     assert result.impact is not None, result.message
     assert result.pressure is None
@@ -103,7 +109,7 @@ def test_longitudinal_cylinder_uses_same_row_centering_as_matching_box(cylinder,
 def test_longitudinal_cylinder_tips_over_end(cylinder, angle, offset_mm, tip_deg):
     source = rotate([0, 0, 0, 1], "y", 90)
     context = context_for(cylinder, "y", angle, source=source)
-    config = ModelConfiguration()
+    config = ModelConfiguration(distance_m=0.025)
     values = parameters()
     values["arrays"][1]["pulse_duration_ms"] = 500
     model = AnalyticalModel()
@@ -150,6 +156,7 @@ def test_offset_at_true_stl_contour_reports_if_no_opening_fits(cylinder):
 def test_contact_point_and_pressure_are_visible_in_gui(offline_window, cylinder):
     window, services, errors, wait = offline_window
     window.autotune_settings.density.setText("1200")
+    window.autotune_settings.model_panel.fields["distance_m"][0].setValue(25.0)
     select_manual(window, cylinder)
     window.editor.speed.setValue(100)
     window.editor.rows[1]["pulse_duration_ms"].setValue(500)
@@ -168,6 +175,7 @@ def test_contact_point_and_pressure_are_visible_in_gui(offline_window, cylinder)
 def test_cylinder_distance_factor_is_saved_and_hits_are_visible(offline_window, cylinder):
     window, services, errors, wait = offline_window
     panel = window.autotune_settings.model_panel
+    panel.density.setText("1200")
     field, _ = panel.fields["cylinder_distance_loss_factor"]
     assert field.value() == field.minimum() == 2
     field.stepUp()

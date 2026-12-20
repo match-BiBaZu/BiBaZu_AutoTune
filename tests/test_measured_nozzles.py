@@ -20,7 +20,7 @@ def test_factory_settings_match_measured_nozzle_and_block_dimensions():
     for array in range(1, 5):
         mounts = [m for m in config.mounts if m.array_index == array]
         assert [m.row_center_m * 1000 for m in mounts] == pytest.approx(
-            [12.44, 37.32, 62.20, 12.44, 12.44, 12.44]
+            [12.44, 37.32, 62.20, 0, 0, 0]
         )
         assert [m.longitudinal_offset_m * 1000 for m in mounts] == pytest.approx(
             [0, 0, 0, 0, 24.88, 49.76]
@@ -51,7 +51,7 @@ def test_gui_shows_measured_aperture_span_separately_from_outer_width(offline_wi
     assert panel.outer_width.value() == pytest.approx(20.4)
     assert float(panel.center_span.text()) == pytest.approx(19.6)
     for mount, _, _, center in panel.mount_rows:
-        expected = [12.44, 37.32, 62.20, 12.44, 12.44, 12.44][mount.nozzle_index - 1]
+        expected = [12.44, 37.32, 62.20, 0, 0, 0][mount.nozzle_index - 1]
         assert center.value() == pytest.approx(expected)
         if mount.nozzle_index >= 4:
             value = panel.longitudinal_fields[(mount.array_index, mount.nozzle_index)].text()

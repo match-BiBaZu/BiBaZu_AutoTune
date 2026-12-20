@@ -7,18 +7,11 @@ from __future__ import annotations
 
 import math
 import time
-from dataclasses import dataclass
 
 import pyads
 
+from .plc_config import PlcConfig
 from .recipes import validate_parameters
-
-
-@dataclass(frozen=True)
-class PlcConfig:
-    ip: str = "192.168.10.23"
-    ams_net_id: str = "10.145.4.14.1.1"
-    port: int = pyads.PORT_TC3PLC1
 
 
 def array_symbols(index):

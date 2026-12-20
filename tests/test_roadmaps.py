@@ -9,9 +9,10 @@ import yaml
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6.QtCore import QBuffer, QIODevice
-from PyQt6.QtGui import QColor, QImage
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtCore import QBuffer, QIODevice, Qt
+from PyQt6.QtGui import QColor, QImage, QPixmap
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication, QScrollArea
 
 from bibazu_autotune.roadmap_transition_dialog import (
     RoadmapTransitionDialog,
@@ -66,6 +67,32 @@ def test_local_roadmap_browser_and_pose_images(tmp_path, qt, suffix):
         selection_from_roadmap_transition_metadata(metadata).transition.edge_id
         == metadata["edge_id"]
     )
+
+
+def test_roadmap_path_can_be_confirmed_in_a_short_dialog(tmp_path, qt):
+    path = tmp_path / "roadmap.json"
+    path.write_text(json.dumps(roadmap_payload()), "utf-8")
+    chooser = RoadmapTransitionDialog(load_roadmap_document(path))
+    chooser.resize(640, 480)
+    chooser.show()
+    chooser._set_pose_selection(5, 0)
+    chooser.transition_table.selectRow(0)
+    preview = QPixmap(500, 220)
+    preview.fill(QColor("blue"))
+    chooser.command_preview.setPixmap(preview)
+    chooser.command_preview.show()
+    qt.processEvents()
+
+    assert chooser.height() <= 480
+    contents = chooser.findChild(QScrollArea)
+    assert contents.verticalScrollBar().maximum() > 0
+    button_geometry = chooser.use_button.geometry()
+    assert chooser.rect().contains(button_geometry)
+    contents.verticalScrollBar().setValue(contents.verticalScrollBar().maximum())
+    qt.processEvents()
+    assert chooser.use_button.geometry() == button_geometry
+    QTest.mouseClick(chooser.use_button, Qt.MouseButton.LeftButton)
+    assert chooser.selected_transition.transition.edge_id == "example:5->0:free_y"
 
 
 def test_grouped_choice_retains_source_group_and_member_context(tmp_path, qt):

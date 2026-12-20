@@ -31,7 +31,12 @@ from .analytical_model import (
     MIN_CYLINDER_DISTANCE_LOSS_FACTOR,
     ModelConfiguration,
 )
-from .model_defaults import ModelDefaults, ModelDefaultsStore, validate_density
+from .model_defaults import (
+    DEFAULT_DENSITY_KG_M3,
+    ModelDefaults,
+    ModelDefaultsStore,
+    validate_density,
+)
 from .pressure_scaling import PRESSURE_SCALING_SOURCE
 
 
@@ -103,7 +108,9 @@ class ModelPanel(QWidget):
 
         material = self.add_group("material", "Material und Masse")
         self.density = QLineEdit(f"{defaults.density_kg_m3:g}")
-        self.density.setPlaceholderText("Standard 1200; homogene Massenverteilung")
+        self.density.setPlaceholderText(
+            f"Standard {DEFAULT_DENSITY_KG_M3:g} bei homogener Massenverteilung"
+        )
         material.addRow("Materialdichte [kg/m³]", self.density)
         self.add_note(
             material,

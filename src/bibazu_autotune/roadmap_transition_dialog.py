@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QDialog,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -25,6 +26,7 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QSlider,
     QTableWidget,
     QTableWidgetItem,
@@ -706,7 +708,7 @@ class RoadmapMap(QWidget):
         self.end_pose_id: int | None = None
         self._pixmaps = {pose.pose_id: self._thumbnail(pose) for pose in self.poses}
         self._grid_slots, self._columns, self._rows = self._optimised_grid_slots()
-        self.setMinimumHeight(560)
+        self.setMinimumHeight(min(560, 150 * self._rows))
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip("Click a pose image to choose start, then end pose")
 
@@ -929,11 +931,23 @@ class RoadmapTransitionDialog(QDialog):
         self._saved_profiles_by_edge = self._find_saved_profiles()
         self.setWindowTitle(f"Select roadmap path · {document.part_name}")
         self.setModal(True)
-        self.resize(1320, 980)
         self._build_ui()
+        screen = parent.screen() if parent is not None else self.screen()
+        available = screen.availableGeometry()
+        # Leave room for the native window frame.
+        self.resize(min(1320, available.width() - 32), min(980, available.height() - 64))
 
     def _build_ui(self) -> None:
-        layout = QVBoxLayout(self)
+        dialog_layout = QVBoxLayout(self)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(0, 0, 0, 0)
+        scroll.setWidget(content)
+        dialog_layout.addWidget(scroll, 1)
+
         title = QLabel(f"<b>{self.document.part_name}</b> · CAD status: {self.document.cad_status}")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         title.setStyleSheet("font-size:18px; padding:6px;")
@@ -976,7 +990,7 @@ class RoadmapTransitionDialog(QDialog):
         clear_button.clicked.connect(self._clear_pose_selection)
         map_footer.addWidget(clear_button)
         map_layout.addLayout(map_footer)
-        layout.addWidget(map_box)
+        layout.addWidget(map_box, 3)
 
         transition_box = QGroupBox("Paths for selected poses")
         transition_layout = QVBoxLayout(transition_box)
@@ -1026,9 +1040,9 @@ class RoadmapTransitionDialog(QDialog):
         layout.addWidget(self.coverage_edit)
 
         self.selection_label = QLabel("No path selected")
+        self.selection_label.setWordWrap(True)
         footer = QHBoxLayout()
-        footer.addWidget(self.selection_label)
-        footer.addStretch(1)
+        footer.addWidget(self.selection_label, 1)
         self.use_button = QPushButton("Use selected path")
         self.use_button.setEnabled(False)
         self.use_button.setStyleSheet(
@@ -1039,7 +1053,7 @@ class RoadmapTransitionDialog(QDialog):
         close_button.clicked.connect(self.reject)
         footer.addWidget(self.use_button)
         footer.addWidget(close_button)
-        layout.addLayout(footer)
+        dialog_layout.addLayout(footer)
 
     def _find_saved_profiles(self) -> dict[str, tuple[Path, ...]]:
         found: dict[str, list[Path]] = {}
