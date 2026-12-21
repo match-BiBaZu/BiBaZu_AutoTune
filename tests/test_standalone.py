@@ -82,6 +82,7 @@ def test_headless_entrypoint_imports_no_gui_or_sibling_code(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert "--pressure-url" in result.stdout
+    assert "--demo" in result.stdout
 
 
 def test_bundled_startup_uses_free_port_and_makes_no_plc_writes(monkeypatch):

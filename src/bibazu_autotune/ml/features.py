@@ -6,6 +6,8 @@ from math import isfinite
 from types import SimpleNamespace
 from typing import Callable
 
+import numpy as np
+
 from ..analytical_model import (
     AnalyticalPressureModel,
     AutomaticOffsetEstimator,
@@ -60,8 +62,45 @@ AXIS_NO_ANALYTICAL_PRESSURE_VERSION = "physics-no-analytical-pressure-axis-v1"
 AXIS_FILL_VERSION = "physics-fill-2x2x2-axis-v1"
 AXIS_RESIDUAL_VERSION = "residual-axis-v1"
 AXIS_RESIDUAL_FILL_VERSION = "residual-fill-2x2x2-axis-v1"
+AXIS_RELATIVE_FEATURE_VERSION = "physics-axis-v2"
+AXIS_RELATIVE_FILL_VERSION = "physics-fill-2x2x2-axis-v2"
+AXIS_RESIDUAL_RELATIVE_VERSION = "residual-axis-v2"
+AXIS_RESIDUAL_RELATIVE_FILL_VERSION = "residual-fill-2x2x2-axis-v2"
+AXIS_GEOMETRY_FEATURE_VERSION = "physics-axis-v3"
+AXIS_GEOMETRY_FILL_VERSION = "physics-fill-2x2x2-axis-v3"
+AXIS_RESIDUAL_GEOMETRY_VERSION = "residual-axis-v3"
+AXIS_RESIDUAL_GEOMETRY_FILL_VERSION = "residual-fill-2x2x2-axis-v3"
+AXIS_GEOMETRY_NO_ANALYTICAL_PRESSURE_VERSION = "physics-no-analytical-pressure-axis-v2"
 ROTATION_AXES = ("x", "y", "z")
 AXIS_FEATURES = tuple((f"rotation_axis_{axis}", "1") for axis in ROTATION_AXES)
+RELATIVE_PRESSURE_FEATURES = (("pressure_difference_mbar", "mbar SPS"), ("pressure_ratio", "1"))
+GEOMETRY_FEATURES = (
+    ("length_mm", "mm"),
+    ("width_mm", "mm"),
+    ("height_mm", "mm"),
+    ("tipping_edge_length_mm", "mm"),
+)
+GEOMETRY_VERSIONS = frozenset(
+    (
+        AXIS_GEOMETRY_FEATURE_VERSION,
+        AXIS_GEOMETRY_FILL_VERSION,
+        AXIS_RESIDUAL_GEOMETRY_VERSION,
+        AXIS_RESIDUAL_GEOMETRY_FILL_VERSION,
+        AXIS_GEOMETRY_NO_ANALYTICAL_PRESSURE_VERSION,
+    )
+)
+RELATIVE_PRESSURE_VERSIONS = frozenset(
+    (
+        AXIS_RELATIVE_FEATURE_VERSION,
+        AXIS_RELATIVE_FILL_VERSION,
+        AXIS_RESIDUAL_RELATIVE_VERSION,
+        AXIS_RESIDUAL_RELATIVE_FILL_VERSION,
+        AXIS_GEOMETRY_FEATURE_VERSION,
+        AXIS_GEOMETRY_FILL_VERSION,
+        AXIS_RESIDUAL_GEOMETRY_VERSION,
+        AXIS_RESIDUAL_GEOMETRY_FILL_VERSION,
+    )
+)
 AXIS_VERSIONS = frozenset(
     (
         AXIS_FEATURE_VERSION,
@@ -69,14 +108,25 @@ AXIS_VERSIONS = frozenset(
         AXIS_FILL_VERSION,
         AXIS_RESIDUAL_VERSION,
         AXIS_RESIDUAL_FILL_VERSION,
+        AXIS_RELATIVE_FEATURE_VERSION,
+        AXIS_RELATIVE_FILL_VERSION,
+        AXIS_RESIDUAL_RELATIVE_VERSION,
+        AXIS_RESIDUAL_RELATIVE_FILL_VERSION,
+        *GEOMETRY_VERSIONS,
     )
 )
 NO_ANALYTICAL_PRESSURE_VERSIONS = frozenset(
-    (NO_ANALYTICAL_PRESSURE_VERSION, AXIS_NO_ANALYTICAL_PRESSURE_VERSION)
+    (
+        NO_ANALYTICAL_PRESSURE_VERSION,
+        AXIS_NO_ANALYTICAL_PRESSURE_VERSION,
+        AXIS_GEOMETRY_NO_ANALYTICAL_PRESSURE_VERSION,
+    )
 )
 BASE_VERSION_BY_FILL = {
     FILL_VERSION: FEATURE_VERSION,
     AXIS_FILL_VERSION: AXIS_FEATURE_VERSION,
+    AXIS_RELATIVE_FILL_VERSION: AXIS_RELATIVE_FEATURE_VERSION,
+    AXIS_GEOMETRY_FILL_VERSION: AXIS_GEOMETRY_FEATURE_VERSION,
 }
 RESIDUAL_REFERENCE = ("reference_sps_mbar", "mbar SPS")
 RESIDUAL_VERSION_BY_BASE = {
@@ -84,8 +134,13 @@ RESIDUAL_VERSION_BY_BASE = {
     FILL_VERSION: RESIDUAL_FILL_VERSION,
     AXIS_FEATURE_VERSION: AXIS_RESIDUAL_VERSION,
     AXIS_FILL_VERSION: AXIS_RESIDUAL_FILL_VERSION,
+    AXIS_RELATIVE_FEATURE_VERSION: AXIS_RESIDUAL_RELATIVE_VERSION,
+    AXIS_RELATIVE_FILL_VERSION: AXIS_RESIDUAL_RELATIVE_FILL_VERSION,
+    AXIS_GEOMETRY_FEATURE_VERSION: AXIS_RESIDUAL_GEOMETRY_VERSION,
+    AXIS_GEOMETRY_FILL_VERSION: AXIS_RESIDUAL_GEOMETRY_FILL_VERSION,
 }
 BASE_VERSION_BY_RESIDUAL = {version: base for base, version in RESIDUAL_VERSION_BY_BASE.items()}
+LEGACY_RESIDUAL_VERSIONS = frozenset(BASE_VERSION_BY_RESIDUAL) - RELATIVE_PRESSURE_VERSIONS
 FEATURES_BY_VERSION = {
     FEATURE_VERSION: FEATURES,
     NO_ANALYTICAL_PRESSURE_VERSION: _SETPOINT_FEATURES + _CONTEXT_FEATURES,
@@ -97,7 +152,43 @@ FEATURES_BY_VERSION = {
     AXIS_FILL_VERSION: FEATURES + AXIS_FEATURES + FILL_FEATURES,
     AXIS_RESIDUAL_VERSION: FEATURES + AXIS_FEATURES + (RESIDUAL_REFERENCE,),
     AXIS_RESIDUAL_FILL_VERSION: FEATURES + AXIS_FEATURES + FILL_FEATURES + (RESIDUAL_REFERENCE,),
+    AXIS_RELATIVE_FEATURE_VERSION: FEATURES + AXIS_FEATURES + RELATIVE_PRESSURE_FEATURES,
+    AXIS_RELATIVE_FILL_VERSION: FEATURES
+    + AXIS_FEATURES
+    + FILL_FEATURES
+    + RELATIVE_PRESSURE_FEATURES,
+    AXIS_RESIDUAL_RELATIVE_VERSION: (
+        FEATURES + AXIS_FEATURES + RELATIVE_PRESSURE_FEATURES + (RESIDUAL_REFERENCE,)
+    ),
+    AXIS_RESIDUAL_RELATIVE_FILL_VERSION: (
+        FEATURES
+        + AXIS_FEATURES
+        + FILL_FEATURES
+        + RELATIVE_PRESSURE_FEATURES
+        + (RESIDUAL_REFERENCE,)
+    ),
 }
+FEATURES_BY_VERSION.update(
+    {
+        AXIS_GEOMETRY_FEATURE_VERSION: FEATURES_BY_VERSION[AXIS_RELATIVE_FEATURE_VERSION]
+        + GEOMETRY_FEATURES,
+        AXIS_GEOMETRY_FILL_VERSION: FEATURES_BY_VERSION[AXIS_RELATIVE_FILL_VERSION]
+        + GEOMETRY_FEATURES,
+        AXIS_RESIDUAL_GEOMETRY_VERSION: FEATURES_BY_VERSION[AXIS_RELATIVE_FEATURE_VERSION]
+        + GEOMETRY_FEATURES
+        + (RESIDUAL_REFERENCE,),
+        AXIS_RESIDUAL_GEOMETRY_FILL_VERSION: FEATURES_BY_VERSION[AXIS_RELATIVE_FILL_VERSION]
+        + GEOMETRY_FEATURES
+        + (RESIDUAL_REFERENCE,),
+        AXIS_GEOMETRY_NO_ANALYTICAL_PRESSURE_VERSION: FEATURES_BY_VERSION[
+            AXIS_NO_ANALYTICAL_PRESSURE_VERSION
+        ]
+        + GEOMETRY_FEATURES,
+    }
+)
+LEGACY_RESIDUAL_FEATURE_WIDTHS = frozenset(
+    len(FEATURES_BY_VERSION[v]) for v in LEGACY_RESIDUAL_VERSIONS
+)
 RESIDUAL_FEATURE_WIDTHS = frozenset(len(FEATURES_BY_VERSION[v]) for v in BASE_VERSION_BY_RESIDUAL)
 
 
@@ -109,6 +200,21 @@ def feature_list(version):
 
 def target_angle_column(version):
     return tuple(name for name, _ in feature_list(version)).index("target_angle_deg")
+
+
+def relative_pressure_values(pressure_mbar, reference_sps_mbar):
+    ratio = pressure_mbar / reference_sps_mbar if reference_sps_mbar > 0 else 0.0
+    return pressure_mbar - reference_sps_mbar, ratio
+
+
+def geometry_features(body, mechanics):
+    """Measure the oriented STL along the machine axes and at the initial pivot."""
+    dimensions_mm = np.ptp(body.vertices, axis=0) * 1000
+    edge_length_mm = 0.0
+    if mechanics.edge_m is not None:
+        start, end = np.asarray(mechanics.edge_m, dtype=float)
+        edge_length_mm = float(np.linalg.norm(end - start) * 1000)
+    return tuple(float(value) for value in np.round((*dimensions_mm, edge_length_mm), 6))
 
 
 def finite_number(value, name):
@@ -153,6 +259,7 @@ class FeatureContext:
     material_fill: Callable[[], tuple[float, ...]] | None = None
     fixed_setup: Callable[..., "FeatureContext"] | None = None
     rotation_axis: str | None = None
+    geometry: tuple[float, ...] | None = None
 
     def axis_values(self):
         if self.rotation_axis not in ROTATION_AXES:
@@ -163,6 +270,17 @@ class FeatureContext:
         if self.material_fill is None:
             raise ValueError("STL oder Ausgangspose für das Geometriemodell fehlt.")
         return self.material_fill()
+
+    def geometry_values(self):
+        geometry = self.geometry
+        if geometry is None and self.fixed_setup is not None:
+            geometry = self.fixed_setup().geometry
+        if geometry is None:
+            raise ValueError("STL oder Ausgangspose für die Bauteilabmessungen fehlt.")
+        return tuple(
+            finite_number(value, name)
+            for value, (name, _) in zip(geometry, GEOMETRY_FEATURES, strict=True)
+        )
 
     def __post_init__(self):
         for name, _ in _CONTEXT_FEATURES:
@@ -306,6 +424,7 @@ def context_for_fixed_setup(
             parameters,
         ),
         rotation_axis=turn.axis,
+        geometry=geometry_features(body, mechanics),
     )
 
 

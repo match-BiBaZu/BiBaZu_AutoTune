@@ -1,17 +1,30 @@
+import argparse
 import copy
 import json
 import os
 import time
+from pathlib import Path
 
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox, QPushButton
+from PyQt6.QtCore import QSettings
+from PyQt6.QtWidgets import (
+    QApplication,
+    QDialog,
+    QDialogButtonBox,
+    QFileDialog,
+    QMessageBox,
+    QPushButton,
+)
 from test_engine import Services, context, parameters
+from test_pressure_service import MemoryMutex, MemoryPlc, wait_for
 
-from bibazu_autotune import app
+from bibazu_autotune import app, pressure_service
+from bibazu_autotune.plc import AdsBackend
 from bibazu_autotune.profiles import empty_parameters, make_profile, profile_parameters
+from bibazu_autotune.source_folders import SourceFoldersDialog, source_folder
 
 
 @pytest.fixture
@@ -66,6 +79,159 @@ def test_operator_surface_contains_sources_and_no_experiment_controls(offline_wi
     ]
     assert "STL auswählen / ersetzen" not in texts
     assert not services.calls and not errors
+
+
+def test_source_folders_are_saved_and_used_by_file_pickers(offline_window, tmp_path, monkeypatch):
+    window, services, errors, _ = offline_window
+    settings_path = str(tmp_path / "folders.ini")
+    window.source_preferences = QSettings(settings_path, QSettings.Format.IniFormat)
+    roadmap = tmp_path / "Roadmaps"
+    stl = tmp_path / "STL files"
+    roadmap.mkdir()
+    stl.mkdir()
+
+    def configure(dialog):
+        dialog.fields["roadmap"].setText(str(roadmap))
+        monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(stl))
+        dialog.browse("stl", "STL")
+        dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Save).click()
+        assert dialog.result() == QDialog.DialogCode.Accepted
+        return dialog.result()
+
+    monkeypatch.setattr(SourceFoldersDialog, "exec", configure)
+    window.source_folders_button.click()
+    preferences = QSettings(settings_path, QSettings.Format.IniFormat)
+    assert preferences.value("source_folders/roadmap") == str(roadmap.resolve())
+    assert preferences.value("source_folders/stl") == str(stl.resolve())
+
+    opened = []
+
+    def file_picker(parent, caption, folder, filters):
+        opened.append((caption, folder))
+        return "", ""
+
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", file_picker)
+    window.roadmap_button.click()
+    window.stl_button.click()
+    window.set_context(context())
+    window.replace_stl_button.click()
+    assert opened == [
+        ("Roadmap laden", str(roadmap)),
+        ("Aus STL laden", str(stl)),
+        ("STL zuordnen / ersetzen", str(stl)),
+    ]
+    assert not services.calls and not errors
+
+
+def test_source_folder_dialog_validates_and_resets_folders(offline_window, tmp_path, monkeypatch):
+    _, _, errors, _ = offline_window
+    preferences = QSettings(str(tmp_path / "folders.ini"), QSettings.Format.IniFormat)
+    preferences.setValue("source_folders/roadmap", str(tmp_path))
+    preferences.setValue("source_folders/stl", str(tmp_path / "missing"))
+    fallback = tmp_path / "default_roadmaps"
+    monkeypatch.setenv("BIBAZU_ROADMAPS_DIR", str(fallback))
+    assert source_folder(preferences, "stl") == str(Path.home())
+
+    dialog = SourceFoldersDialog(preferences)
+    dialog.fields["roadmap"].clear()
+    dialog.save_folders()
+    assert errors and "Ordner nicht gefunden" in errors[-1]
+    assert preferences.value("source_folders/roadmap") == str(tmp_path)
+    dialog.reject()
+    assert preferences.value("source_folders/roadmap") == str(tmp_path)
+
+    dialog = SourceFoldersDialog(preferences)
+    for field in dialog.fields.values():
+        field.clear()
+    dialog.save_folders()
+    assert dialog.result() == QDialog.DialogCode.Accepted
+    assert not preferences.contains("source_folders/roadmap")
+    assert not preferences.contains("source_folders/stl")
+    assert source_folder(preferences, "roadmap") == str(fallback.resolve())
+
+
+def test_demo_mode_runs_locally_with_sps_controls_disabled(qt_application, tmp_path):
+    window = app.MainWindow(None, tmp_path / "runs", demo=True)
+    try:
+        window.show()
+        qt_application.processEvents()
+        assert "OFFLINE" in window.windowTitle()
+        assert not window.worker.isRunning()
+        assert all(
+            not button.isEnabled()
+            for button in (
+                window.connect_button,
+                window.release_button,
+                window.apply_parameters_button,
+                window.conveyor_start_button,
+                window.conveyor_stop_button,
+            )
+        )
+        assert window.editor.isEnabled() and window.roadmap_button.isEnabled()
+        window.editor.set_parameters(parameters())
+        assert window.editor.parameters() == parameters()
+        assert window.save_parameters_action.isEnabled()
+    finally:
+        window.close()
+
+
+def test_bundled_plc_starts_on_connect_and_can_retry_ownership_conflict(
+    qt_application, tmp_path, monkeypatch
+):
+    plc, mutex = MemoryPlc(), MemoryMutex()
+    available = False
+    attempts, errors = [], []
+
+    def acquire_mutex():
+        attempts.append(available)
+        return mutex if available else None
+
+    def configured_service(_):
+        return pressure_service.PressureService(
+            AdsBackend(connection_factory=lambda *args: plc), mutex_factory=acquire_mutex
+        )
+
+    monkeypatch.setattr(pressure_service, "configured_service", configured_service)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: errors.append(args[-1]))
+    window = app.MainWindow(
+        None,
+        tmp_path / "runs",
+        start_service=lambda: pressure_service.start_bundled(argparse.Namespace()),
+    )
+
+    def wait(predicate):
+        def poll():
+            qt_application.processEvents()
+            return predicate()
+
+        wait_for(poll, timeout=6)
+
+    try:
+        window.show()
+        qt_application.processEvents()
+        assert not attempts and not plc.threads
+        assert window.editor.isEnabled() and window.connect_button.isEnabled()
+        window.connect_button.click()
+        wait(lambda: errors and window.state == "disconnected")
+        assert attempts == [False]
+        assert "besitzt die SPS" in errors[0]
+        assert window.editor.isEnabled() and window.connect_button.isEnabled()
+        assert not plc.threads and not plc.writes
+
+        available = True
+        window.connect_button.click()
+        wait(lambda: window.state == "ready")
+        assert attempts == [False, True]
+        assert window.editor.parameters() == parameters()
+        assert not plc.writes
+    finally:
+        window.close()
+        wait(
+            lambda: not window.worker.isRunning() and not window.autotune_settings.workers_running()
+        )
+        window.close()
+        qt_application.processEvents()
+    assert mutex.closed
 
 
 def test_offline_profile_load_and_connect_preserves_local_selection(

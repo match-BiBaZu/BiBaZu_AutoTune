@@ -28,7 +28,7 @@ def _log_probabilities(activation, output, offset):
 
 
 class ResidualMLPClassifier(ClassifierMixin, BaseEstimator):
-    def __init__(self, *, prior_weight=0.5, alpha=0.001, max_iter=2000, random_state=0):
+    def __init__(self, *, prior_weight=0.5, alpha=0.03, max_iter=2000, random_state=0):
         self.prior_weight = prior_weight
         self.alpha = alpha
         self.max_iter = max_iter

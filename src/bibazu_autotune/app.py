@@ -8,10 +8,10 @@ import json
 import queue
 import sys
 import threading
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QThread, QTimer, pyqtSignal
+from PyQt6.QtCore import QSettings, Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import (
     QApplication,
@@ -46,11 +46,11 @@ from .profiles import empty_parameters, make_profile, profile_parameters
 from .recipes import LIMITS, transition_identity, validate_parameters
 from .roadmap_transition_dialog import (
     RoadmapTransitionDialog,
-    default_roadmap_directory,
     load_roadmap_document,
     roadmap_transition_metadata,
     selection_from_roadmap_transition_metadata,
 )
+from .source_folders import SourceFoldersDialog, source_folder
 from .trial_context import normalize_quaternion, read_context
 from .workpiece import WorkpieceSelection
 
@@ -66,9 +66,10 @@ STATES = {
 class NetworkWorker(QThread):
     event = pyqtSignal(str, object)
 
-    def __init__(self, pressure_url):
+    def __init__(self, pressure_url, *, start_service=None):
         super().__init__()
         self.url = pressure_url
+        self.start_service = start_service
         self.commands = queue.Queue()
         self.stopping = threading.Event()
 
@@ -76,9 +77,8 @@ class NetworkWorker(QThread):
         self.commands.put((name, copy.deepcopy(value)))
 
     def run(self):
-        pressure = PressureClient(self.url)
-        session = PlcSession(pressure, self.event.emit)
-        try:
+        session = None
+        with ExitStack() as cleanup:
             while not self.stopping.is_set():
                 try:
                     name, value = self.commands.get(timeout=0.1)
@@ -86,7 +86,27 @@ class NetworkWorker(QThread):
                     name, value = None, None
                 try:
                     if name == "connect":
+                        if session is None:
+                            self.event.emit("state", "connecting")
+                            if self.url is None:
+                                if self.start_service is None:
+                                    raise RuntimeError("Kein SPS-Dienst konfiguriert.")
+                                service, server = self.start_service()
+                                cleanup.callback(service.stop)
+                                cleanup.callback(server.stop)
+                                self.url = f"http://127.0.0.1:{server.port}"
+                            if self.stopping.is_set():
+                                break
+                            pressure = PressureClient(self.url)
+                            cleanup.callback(pressure.close)
+                            session = PlcSession(pressure, self.event.emit)
+                            cleanup.callback(session.release)
                         session.connect()
+                    elif session is None:
+                        if name == "release":
+                            self.event.emit("state", "disconnected")
+                        elif name is not None:
+                            raise ValueError("SPS zuerst verbinden.")
                     elif name == "apply_parameters":
                         session.apply_parameters(value)
                     elif name == "conveyor":
@@ -95,12 +115,14 @@ class NetworkWorker(QThread):
                         session.release()
                     elif name is not None:
                         raise ValueError("Unbekannter SPS-Auftrag: " + name)
-                    session.tick()
+                    if session is not None:
+                        session.tick()
                 except Exception as exc:
-                    session.fail(exc)
-        finally:
-            session.release()
-            pressure.close()
+                    if session is not None:
+                        session.fail(exc)
+                    else:
+                        self.event.emit("state", "disconnected")
+                        self.event.emit("error", str(exc))
 
 
 class ParameterEditor(QWidget):
@@ -233,9 +255,12 @@ class ParameterEditor(QWidget):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, pressure_url, output_dir):
+    def __init__(self, pressure_url, output_dir, *, demo=False, start_service=None):
         super().__init__()
-        self.setWindowTitle("BiBaZu AutoTune · Parameter berechnen")
+        self.demo = demo
+        self.setWindowTitle(
+            "BiBaZu AutoTune · Parameter berechnen" + (" · OFFLINE" if demo else "")
+        )
         self.resize(1400, 900)
         self.state = "disconnected"
         self.motor_pending = False
@@ -248,6 +273,7 @@ class MainWindow(QMainWindow):
         self.ml_dialog = None
         self.profile_template = {}
         self.profile_directory = Path(output_dir).parent / "profiles"
+        self.source_preferences = QSettings("BiBaZu", "AutoTune")
         self.live_timer = QTimer(self)
         self.live_timer.setSingleShot(True)
         self.live_timer.setInterval(250)
@@ -276,6 +302,9 @@ class MainWindow(QMainWindow):
             sources, "Bauteil und Posen bearbeiten", self.edit_poses
         )
         self.replace_stl_button = self.button(sources, "STL zuordnen / ersetzen", self.replace_stl)
+        self.source_folders_button = self.button(
+            sources, "Standardordner …", self.configure_source_folders
+        )
         self.prepare_button = self.button(
             sources, "Autotune-Einstellungen", self.open_autotune_settings
         )
@@ -286,7 +315,9 @@ class MainWindow(QMainWindow):
         self.context_label.setWordWrap(True)
         self.source_label = QLabel()
         self.source_label.setWordWrap(True)
-        self.state_label = QLabel(STATES[self.state])
+        self.state_label = QLabel(
+            "Offline-Modus · SPS-Verbindung deaktiviert" if demo else STATES[self.state]
+        )
         information.addWidget(self.context_label)
         information.addWidget(self.source_label)
         information.addWidget(self.state_label)
@@ -303,9 +334,7 @@ class MainWindow(QMainWindow):
         self.editor.set_parameters(empty_parameters())
         layout.addWidget(self.editor)
         sps_actions = QHBoxLayout()
-        self.connect_button = self.button(
-            sps_actions, "SPS verbinden", lambda: self.worker.submit("connect")
-        )
+        self.connect_button = self.button(sps_actions, "SPS verbinden", self.connect_sps)
         self.release_button = self.button(sps_actions, "Sitzung beenden", self.release_session)
         self.parameter_lock_button = self.button(
             sps_actions, "Parameter sperren", self.set_parameters_locked
@@ -355,7 +384,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.autotune_results, 1)
         self.autotune_settings = AutotuneSettingsPage(self.editor.parameters, self)
         self.pages.addTab(self.autotune_settings, "Autotune-Einstellungen")
-        self.worker = NetworkWorker(pressure_url)
+        self.worker = NetworkWorker(pressure_url, start_service=start_service)
         self.worker.event.connect(self.handle_event)
         self.worker.finished.connect(self.close_if_stopping)
         settings = self.autotune_settings
@@ -369,7 +398,8 @@ class MainWindow(QMainWindow):
         self.autotune_results.selection_changed.connect(self.update_autotune_controls)
         self.editor.pulse_changed.connect(settings.refresh_status)
         self.editor.parameters_changed.connect(self.on_editor_changed)
-        self.worker.start()
+        if not demo:
+            self.worker.start()
         settings.refresh_status()
         self.update_controls()
 
@@ -463,6 +493,12 @@ class MainWindow(QMainWindow):
             self.worker.submit("apply_parameters", parameters)
         except ValueError as exc:
             QMessageBox.warning(self, "Parameter", str(exc))
+
+    def connect_sps(self):
+        if self.demo or self.state != "disconnected" or self.closing:
+            return
+        self.handle_event("state", "connecting")
+        self.worker.submit("connect")
 
     def release_session(self):
         self.live_timer.stop()
@@ -600,13 +636,16 @@ class MainWindow(QMainWindow):
             or bool(self.parameter_error)
         )
         selection_editable = editable and not self.file_dialog_open and not (ready and pending)
-        self.connect_button.setEnabled(self.state == "disconnected" and not self.closing)
+        self.connect_button.setEnabled(
+            not self.demo and self.state == "disconnected" and not self.closing
+        )
         self.release_button.setEnabled(self.state != "disconnected")
         for control in (
             self.roadmap_button,
             self.stl_button,
             self.replace_stl_button,
             self.edit_poses_button,
+            self.source_folders_button,
         ):
             control.setEnabled(selection_editable)
         self.prepare_button.setEnabled(editable and not self.file_dialog_open)
@@ -781,11 +820,23 @@ class MainWindow(QMainWindow):
             self.active_dialog = None
             dialog.deleteLater()
 
+    def configure_source_folders(self):
+        if not self.can_select():
+            return
+        with self.file_operation():
+            dialog = SourceFoldersDialog(self.source_preferences, self)
+            try:
+                dialog.exec()
+            finally:
+                dialog.deleteLater()
+
     def load_stl(self):
         if not self.can_select():
             return
         with self.file_operation():
-            path, _ = QFileDialog.getOpenFileName(self, "Aus STL laden", "", "STL (*.stl)")
+            path, _ = QFileDialog.getOpenFileName(
+                self, "Aus STL laden", source_folder(self.source_preferences, "stl"), "STL (*.stl)"
+            )
             if path:
                 try:
                     self.show_part_dialog(path)
@@ -816,7 +867,10 @@ class MainWindow(QMainWindow):
             return
         with self.file_operation():
             path, _ = QFileDialog.getOpenFileName(
-                self, "STL zuordnen / ersetzen", "", "STL (*.stl)"
+                self,
+                "STL zuordnen / ersetzen",
+                source_folder(self.source_preferences, "stl"),
+                "STL (*.stl)",
             )
             if path:
                 try:
@@ -835,7 +889,7 @@ class MainWindow(QMainWindow):
             path, _ = QFileDialog.getOpenFileName(
                 self,
                 "Roadmap laden",
-                str(default_roadmap_directory()),
+                source_folder(self.source_preferences, "roadmap"),
                 "Roadmap (*.json *.yaml *.yml)",
             )
             if path:
@@ -930,10 +984,12 @@ class MainWindow(QMainWindow):
 
 
 def main():
-    from .pressure_service import add_plc_arguments, start_bundled
+    from .plc_config import add_plc_arguments
 
     parser = argparse.ArgumentParser(description="BiBaZu AutoTune · Parameter berechnen")
-    parser.add_argument("--pressure-url", help="Externe AutoTune-PLC-API statt gebündeltem Dienst")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--pressure-url", help="Externe AutoTune-PLC-API statt gebündeltem Dienst")
+    mode.add_argument("--demo", action="store_true", help="Offline-Modus ohne SPS-Verbindung")
     parser.add_argument("--vision-url", help=argparse.SUPPRESS)  # Accepted for old launch commands.
     add_plc_arguments(parser)
     parser.add_argument(
@@ -943,23 +999,30 @@ def main():
     if args.pressure_url is not None:
         client = PressureClient(args.pressure_url)
         client.close()
+
+    def start_service():
+        from .pressure_service import start_bundled
+
+        return start_bundled(args)
+
     application = QApplication(sys.argv[:1])
-    service = server = None
+    window = None
     try:
-        if args.pressure_url is None:
-            service, server = start_bundled(args)
-            args.pressure_url = f"http://127.0.0.1:{server.port}"
-        window = MainWindow(args.pressure_url, args.output_dir)
+        window = MainWindow(
+            args.pressure_url,
+            args.output_dir,
+            demo=args.demo,
+            start_service=None if args.demo else start_service,
+        )
         window.show()
         return application.exec()
     except (OSError, RuntimeError) as exc:
         QMessageBox.critical(None, "AutoTune", str(exc))
         return 1
     finally:
-        if server:
-            server.stop()
-        if service:
-            service.stop()
+        if window is not None and window.worker.isRunning():
+            window.worker.stopping.set()
+            window.worker.wait()
 
 
 if __name__ == "__main__":

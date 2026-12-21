@@ -41,7 +41,7 @@ def _likelihood_gradient(score, ranks, cutoff, gap=None):
 class OrdinalMLPClassifier(ClassifierMixin, BaseEstimator):
     """Learn a shared nonlinear score and ordered cutoffs for the observed classes."""
 
-    def __init__(self, *, hidden_units=16, alpha=0.01, max_iter=500, random_state=0):
+    def __init__(self, *, hidden_units=16, alpha=0.03, max_iter=500, random_state=0):
         self.hidden_units = hidden_units
         self.alpha = alpha
         self.max_iter = max_iter

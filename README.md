@@ -29,6 +29,8 @@ Python 3.11+ oder uv installieren, dann in diesem Repository:
 ```powershell
 ./Setup.ps1
 ./Start.cmd
+# Nur offline berechnen (SPS-Verbindung deaktiviert)
+./Start.cmd --demo
 ```
 
 Die Datenerfassung wird in **`BiBaZu_AutoTune_Training`** mit dessen **`Setup.ps1`**
@@ -49,18 +51,26 @@ Im **Diagramm** zeigt die Heatmap die geschätzte Wahrscheinlichkeit je
 Kombination. Die Klassen lassen sich umschalten. Eine Umrandung markiert die
 Empfehlung, die Schraffur weist auf Extrapolation hin. Ein Klick zeigt die
 Werte der ausgewählten Zelle und markiert die passende Zeile unter **Tabelle**.
-Die Modellauswahl kennzeichnet Gaußprozess, ordinalen Gaußprozess, Random Forest
+Die Modellauswahl kennzeichnet Gaußprozess und Random Forest
 und die MLP-Varianten einschließlich des ordinalen MLP mit **Physics-Informed Features**.
 Der **Residual-Gaußprozess (OvR)** unter **Residual Learning** verwendet den
 SPS-Referenzdruck der ersten Kippkante als Ausgangspunkt und lernt aus den
 Versuchen die Wahrscheinlichkeiten der vollständigen Zieldrehung. Sein Raster
 zeigt den Referenzdruck je Impulsdauer im Tooltip.
-Das geladene Modell bestimmt den Merkmalsatz. `physics-axis-v1` verwendet 15 Eingaben,
-darunter drei binäre Merkmale für die Kippachse X, Y oder Z.
-`physics-fill-2x2x2-axis-v1` ergänzt acht Füllgrade der STL in der Ausgangspose.
-`residual-axis-v1` und `residual-fill-2x2x2-axis-v1` ergänzen den SPS-Referenzdruck.
+Der **Residual Random Forest** lernt mit 300 Regressionsbäumen Korrekturen der drei
+physikalischen Klassenwahrscheinlichkeiten. Der Random Forest unter **Physics-Informed Features**
+nutzt ebenfalls 300 Bäume.
+Bereits gespeicherte ordinale Gaußprozesse können weiter ausgewählt werden.
+Das geladene Modell bestimmt den Merkmalsatz. `physics-axis-v3` verwendet 21 Eingaben,
+darunter drei binäre Merkmale für die Kippachse X, Y oder Z sowie die Differenz und das
+Verhältnis zwischen SPS-Druck und SPS-Referenzdruck. Länge, Breite, Höhe und
+Kippkantenlänge werden in der Ausgangspose in Anlagenkoordinaten bestimmt. Ein
+punktförmiger Kippkontakt hat eine Kippkantenlänge von 0 mm.
+`physics-fill-2x2x2-axis-v3` ergänzt acht Füllgrade der STL in der Ausgangspose.
+`residual-axis-v3` und `residual-fill-2x2x2-axis-v3` ergänzen den SPS-Referenzdruck
+für die analytischen Priors der Residualmodelle.
 Vorhandene Modelle mit den bisherigen Merkmalsätzen können weiter verwendet werden.
-Für die Erkennung achsenspezifischer Einflüsse ist ein neues Training erforderlich.
+Die zusätzlichen Geometriemerkmale erfordern ein neues Training.
 `H` zeigt von der aktiven Bandfläche weg, `L` folgt der Kippkante im vorgesehenen
 Drehsinn und `Q = H × L`. In Namen wie `fill_h1_q0_l1` steht 0 für die untere
 Koordinatenhälfte und 1 für die obere. Die Füllgrade gelten für das gesamte
@@ -80,14 +90,17 @@ gekennzeichnet. Bei einem ungeprüften Modell fehlt eine Bewertung auf
 zurückgehaltenen Bauteilen. Beide Programme müssen mit passenden Versionen der
 ML-Abhängigkeiten installiert sein. `Setup.ps1` installiert diese mit.
 
-Der normale Start betreibt eine eigene, fensterlose PLC-API auf einem freien
-Loopback-Port. Die Oberfläche spricht ausschließlich über HTTP mit dieser API;
-nur der API-Dienst greift über ADS auf die SPS zu. Start und Verbindungsaufbau
-übernehmen keine Maschinen-Standardwerte und starten das Band nicht.
+Der normale Start öffnet die Oberfläche offline. Erst **SPS verbinden** startet
+die eigene, fensterlose PLC-API auf einem freien Loopback-Port. Die Oberfläche
+spricht ausschließlich über HTTP mit dieser API; nur der API-Dienst greift über
+ADS auf die SPS zu. Der Verbindungsaufbau übernimmt keine Maschinen-Standardwerte
+und startet das Band nicht. Mit `--demo` bleibt die SPS-Verbindung deaktiviert.
 
-Die Pressure-GUI vorher schließen: Der API-Dienst verwendet denselben Windows-
-Prozess-Lock `Local\BiBaZuPlcControl` wie die vorhandenen Maschinenanwendungen.
-Er verweigert Schreibzugriffe bei aktiver Reorientation-Control-SPS-Ownership.
+Vor **SPS verbinden** die Pressure-GUI schließen: Der API-Dienst verwendet denselben
+Windows-Prozess-Lock `Local\BiBaZuPlcControl` wie die vorhandenen Maschinenanwendungen.
+Bei belegter SPS kann AutoTune offline weiterverwendet und die Verbindung später
+erneut versucht werden. Der Dienst verweigert Schreibzugriffe bei aktiver
+Reorientation-Control-SPS-Ownership.
 
 Die SPS-Verbindung ist konfigurierbar:
 
@@ -599,9 +612,13 @@ Der vorhandene separate Drucktest bleibt unverändert.
 
 ## Roadmaps und Parametersätze
 
-`BIBAZU_ROADMAPS_DIR` legt den Startordner des Roadmap-Dialogs fest. Ohne diese
-Variable beginnt er unter `Documents/BiBaZu_Roadmaps`; ein Nachbar-Repository ist
-nicht erforderlich. Ein Beispiel steht in [examples/roadmap.json](examples/roadmap.json).
+Über **Standardordner …** neben den Ladebuttons lassen sich getrennte Startordner
+für Roadmap und STL festlegen. Die Einstellungen werden über Programmstarts
+hinweg gespeichert und gelten auch für **STL zuordnen / ersetzen**. Leere Felder
+oder nicht verfügbare Ordner verwenden die jeweilige Standardvorgabe.
+Der Roadmap-Dialog verwendet dann `BIBAZU_ROADMAPS_DIR` oder
+`Documents/BiBaZu_Roadmaps`; der STL-Dialog beginnt im Benutzerverzeichnis.
+Ein Beispiel steht in [examples/roadmap.json](examples/roadmap.json).
 Vorhandene Roadmaps, Meshes, Vorschaubilder und Consumer-Sidecars bleiben nutzbar.
 Bei fehlender STL kann auf der Hauptseite eine Ersatzdatei zugeordnet werden.
 

@@ -10,11 +10,12 @@ from sklearn.utils.validation import check_is_fitted, validate_data
 
 from ..artifacts import FLIP_CLASSES
 from ..features import RESIDUAL_FEATURE_WIDTHS
+from ..fit_progress import optimization_callback
 from ..probit import laplace_posterior, latent_moments
 from .prior import physical_probabilities, residual_inputs
 
 
-def _fit_submodel(kernel, X, positive, prior):
+def _fit_submodel(kernel, X, positive, prior, *, description):
     # With a positive label the interval is (-prior, inf) for the residual.
     lower = np.where(positive, -prior, -np.inf)
     upper = np.where(positive, np.inf, -prior)
@@ -31,6 +32,7 @@ def _fit_submodel(kernel, X, positive, prior):
         method="L-BFGS-B",
         bounds=kernel.bounds,
         options={"eps": 1e-5, "ftol": 1e-6, "maxiter": 25},
+        callback=optimization_callback(description, 25),
     )
     if not np.isfinite(optimum.fun) or not np.isfinite(optimum.x).all():
         raise ValueError("Der Residual-Gaußprozess konnte nicht angepasst werden.")
@@ -64,7 +66,16 @@ class ResidualGaussianProcessClassifier(ClassifierMixin, BaseEstimator):
         scaler = StandardScaler()
         X_train = scaler.fit_transform(residual_inputs(X))
         kernel = ConstantKernel(1.0, (0.01, 100)) * RBF(1.0, (0.1, 100))
-        submodels = [_fit_submodel(kernel, X_train, y == classes[i], prior[:, i]) for i in indices]
+        submodels = [
+            _fit_submodel(
+                kernel,
+                X_train,
+                y == classes[i],
+                prior[:, i],
+                description=f"Klasse {number}/{len(indices)} ({classes[i]})",
+            )
+            for number, i in enumerate(indices, 1)
+        ]
         self.classes_ = classes
         self.scaler_ = scaler
         self.X_train_ = X_train

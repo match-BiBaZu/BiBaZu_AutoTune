@@ -7,6 +7,7 @@ from sklearn.base import BaseEstimator, ClassifierMixin
 from sklearn.utils.validation import check_is_fitted, validate_data
 
 from .artifacts import FLIP_CLASSES
+from .fit_progress import optimization_callback
 from .probit import laplace_posterior, latent_moments, log_interval_probability
 
 
@@ -58,6 +59,7 @@ class OrdinalGaussianProcessClassifier(ClassifierMixin, BaseEstimator):
             method="L-BFGS-B",
             bounds=[*self.kernel.bounds, *threshold_bounds],
             options={"eps": 1e-5, "ftol": 1e-6, "maxiter": 25},
+            callback=optimization_callback("Kernel und Klassenschwellen", 25),
         )
         if not np.isfinite(optimum.fun):
             raise ValueError("Der ordinale Gaußprozess konnte nicht angepasst werden.")

@@ -11,7 +11,13 @@ from uuid import uuid4
 import numpy as np
 
 from .. import model_defaults
-from .features import BASE_VERSION_BY_RESIDUAL, FEATURE_VERSION, FEATURES, feature_list
+from .features import (
+    BASE_VERSION_BY_RESIDUAL,
+    FEATURE_VERSION,
+    FEATURES,
+    LEGACY_RESIDUAL_VERSIONS,
+    feature_list,
+)
 
 GP_MODEL_KIND = "gp_physics_classifier"
 ORDINAL_GP_MODEL_KIND = "ordinal_gp_physics_classifier"
@@ -21,7 +27,10 @@ FOUR_LAYER_MLP_MODEL_KIND = "four_layer_mlp_classifier"
 ORDINAL_MLP_MODEL_KIND = "ordinal_mlp_classifier"
 RESIDUAL_GP_MODEL_KIND = "residual_gp_ovr_classifier"
 RESIDUAL_MLP_MODEL_KIND = "residual_mlp_classifier"
-RESIDUAL_MODEL_KINDS = frozenset((RESIDUAL_GP_MODEL_KIND, RESIDUAL_MLP_MODEL_KIND))
+RESIDUAL_RF_MODEL_KIND = "residual_rf_classifier"
+RESIDUAL_MODEL_KINDS = frozenset(
+    (RESIDUAL_GP_MODEL_KIND, RESIDUAL_MLP_MODEL_KIND, RESIDUAL_RF_MODEL_KIND)
+)
 PHYSICS_INFORMED_FEATURES = "physics_informed_features"
 PHYSICS_INFORMED_FEATURES_LABEL = "Physics-Informed Features"
 RESIDUAL_LEARNING = "residual_learning"
@@ -35,6 +44,7 @@ FLIP_MODEL_LABELS = {
     ORDINAL_MLP_MODEL_KIND: "Neuronales Netzwerk (Ordinales MLP)",
     RESIDUAL_GP_MODEL_KIND: "Residual-Gaußprozess (OvR)",
     RESIDUAL_MLP_MODEL_KIND: "Residual-MLP (2 Schichten)",
+    RESIDUAL_RF_MODEL_KIND: "Residual Random Forest",
 }
 MODEL_APPROACH_BY_KIND = {
     GP_MODEL_KIND: PHYSICS_INFORMED_FEATURES,
@@ -45,6 +55,7 @@ MODEL_APPROACH_BY_KIND = {
     ORDINAL_MLP_MODEL_KIND: PHYSICS_INFORMED_FEATURES,
     RESIDUAL_GP_MODEL_KIND: RESIDUAL_LEARNING,
     RESIDUAL_MLP_MODEL_KIND: RESIDUAL_LEARNING,
+    RESIDUAL_RF_MODEL_KIND: RESIDUAL_LEARNING,
 }
 MODEL_APPROACH_LABELS = {
     PHYSICS_INFORMED_FEATURES: PHYSICS_INFORMED_FEATURES_LABEL,
@@ -68,7 +79,10 @@ TRUSTED_TYPES_BY_KIND = {
         "bibazu_autotune.ml.ordinal_gaussian_process.OrdinalGaussianProcessClassifier",
         *GP_KERNEL_TYPES,
     ),
-    RANDOM_FOREST_MODEL_KIND: ("sklearn.tree._tree.Tree",),
+    RANDOM_FOREST_MODEL_KIND: (
+        "sklearn.tree._tree.Tree",
+        "bibazu_autotune.ml.forest_features.PressureReferenceFeatures",
+    ),
     DEEP_MLP_MODEL_KIND: (),
     FOUR_LAYER_MLP_MODEL_KIND: (),
     ORDINAL_MLP_MODEL_KIND: ("bibazu_autotune.ml.ordinal_mlp.OrdinalMLPClassifier",),
@@ -78,6 +92,10 @@ TRUSTED_TYPES_BY_KIND = {
     ),
     RESIDUAL_MLP_MODEL_KIND: (
         "bibazu_autotune.ml.residual_learning.neural_network.ResidualMLPClassifier",
+    ),
+    RESIDUAL_RF_MODEL_KIND: (
+        "sklearn.tree._tree.Tree",
+        "bibazu_autotune.ml.residual_learning.random_forest.ResidualRandomForestClassifier",
     ),
 }
 
@@ -113,9 +131,19 @@ def model_approach(metadata):
     return expected
 
 
+def model_feature_version(version, model_kind):
+    if model_kind in RESIDUAL_MODEL_KINDS or (
+        model_kind == RANDOM_FOREST_MODEL_KIND and version in LEGACY_RESIDUAL_VERSIONS
+    ):
+        return version
+    return BASE_VERSION_BY_RESIDUAL.get(version, version)
+
+
 def _model_features(model_kind, feature_version):
     columns = feature_list(feature_version)
-    if (model_kind in RESIDUAL_MODEL_KINDS) != (feature_version in BASE_VERSION_BY_RESIDUAL):
+    if model_feature_version(feature_version, model_kind) != feature_version or (
+        model_kind in RESIDUAL_MODEL_KINDS and feature_version not in BASE_VERSION_BY_RESIDUAL
+    ):
         raise ValueError("Modelltyp und Merkmalsatz passen nicht zusammen.")
     return columns
 
@@ -265,6 +293,10 @@ def load_model(directory):
 
 
 def _matches_model_kind(estimator, model_kind):
+    if model_kind == RESIDUAL_RF_MODEL_KIND:
+        from .residual_learning.random_forest import ResidualRandomForestClassifier
+
+        return type(estimator) is ResidualRandomForestClassifier
     if model_kind == RESIDUAL_MLP_MODEL_KIND:
         from .residual_learning.neural_network import ResidualMLPClassifier
 
@@ -277,7 +309,17 @@ def _matches_model_kind(estimator, model_kind):
 
     if model_kind == RANDOM_FOREST_MODEL_KIND:
         from sklearn.ensemble import RandomForestClassifier
+        from sklearn.pipeline import Pipeline
 
+        from .forest_features import PressureReferenceFeatures
+
+        if type(estimator) is Pipeline:
+            if (
+                len(estimator.steps) != 2
+                or type(estimator.steps[0][1]) is not PressureReferenceFeatures
+            ):
+                return False
+            estimator = estimator.steps[-1][1]
         return (
             type(estimator) is RandomForestClassifier
             and getattr(estimator, "n_outputs_", None) == 1

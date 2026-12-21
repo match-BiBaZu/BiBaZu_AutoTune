@@ -12,8 +12,11 @@ from .features import (
     BASE_VERSION_BY_RESIDUAL,
     FEATURE_VERSION,
     FIXED_SETUP_METHOD,
+    GEOMETRY_VERSIONS,
     NO_ANALYTICAL_PRESSURE_VERSIONS,
+    RELATIVE_PRESSURE_VERSIONS,
     feature_list,
+    relative_pressure_values,
     setpoint,
 )
 
@@ -101,21 +104,37 @@ def score_grid(model, context, pressure, duration):
     version = getattr(model, "feature_version", FEATURE_VERSION)
     columns = feature_list(version)
     residual = version in BASE_VERSION_BY_RESIDUAL
+    with_relative = version in RELATIVE_PRESSURE_VERSIONS
     base_version = BASE_VERSION_BY_RESIDUAL.get(version, version)
     axes = context.axis_values() if version in AXIS_VERSIONS else ()
     fills = context.fill_values() if base_version in BASE_VERSION_BY_FILL else ()
+    geometry = context.geometry_values() if version in GEOMETRY_VERSIONS else ()
     rows = []
     analytical_by_duration = {}
+    sps_reference_by_duration = {}
     for duration_ms in durations:
         if version in NO_ANALYTICAL_PRESSURE_VERSIONS:
             rows.extend(
-                context.row_without_analytical_pressure(p, duration_ms) + axes for p in pressures
+                context.row_without_analytical_pressure(p, duration_ms) + axes + geometry
+                for p in pressures
             )
             continue
         reference = context.analytical_gauge(duration_ms)
         analytical_by_duration[duration_ms] = reference
-        extra = axes + fills + ((context.reference_sps_mbar(reference),) if residual else ())
-        rows.extend(context.row(value, duration_ms, reference) + extra for value in pressures)
+        sps_reference = context.reference_sps_mbar(reference) if residual or with_relative else None
+        if sps_reference is not None:
+            sps_reference_by_duration[duration_ms] = sps_reference
+        tail = (sps_reference,) if residual else ()
+        for value in pressures:
+            relative = relative_pressure_values(value, sps_reference) if with_relative else ()
+            rows.append(
+                context.row(value, duration_ms, reference)
+                + axes
+                + fills
+                + relative
+                + geometry
+                + tail
+            )
 
     matrix = np.asarray(rows, dtype=float)
     lower, upper = model.feature_bounds.T
@@ -143,7 +162,7 @@ def score_grid(model, context, pressure, duration):
             {label: float(p) for label, p in zip(model.classes, probability, strict=True)},
             tuple(name for (name, _), flag in zip(columns, flags, strict=True) if flag),
             score,
-            reference_sps_mbar=row[-1] if residual else None,
+            reference_sps_mbar=sps_reference_by_duration.get(row[1]),
         )
         for row, probability, flags, score in zip(rows, probabilities, outside, scores, strict=True)
     ]
