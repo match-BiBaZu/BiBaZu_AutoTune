@@ -45,12 +45,17 @@ Nach dem Training in **BiBaZu AutoTune Training** ein Bauteil und seine Ausgangs
 und Zielpose in AutoTune wählen. Auf der Hauptseite direkt **ML-Empfehlung …**
 öffnen. AutoTune ermittelt offline die geeigneten Aufbauten aus Array, Düsen
 und Offset. Im Dialog den Aufbau, die geplante Bandgeschwindigkeit, das Modell
-und das Druck-/Impulsraster einstellen. **Raster bewerten** berechnet auch den
-analytischen Überdruck, den das Modell für die jeweilige Impulsdauer benötigt.
+und das Druck-/Impulsraster einstellen. **Raster bewerten** berechnet die
+Klassenwahrscheinlichkeiten und, soweit verfügbar, den analytischen Überdruck
+für die jeweilige Impulsdauer.
 Im **Diagramm** zeigt die Heatmap die geschätzte Wahrscheinlichkeit je
 Kombination. Die Klassen lassen sich umschalten. Eine Umrandung markiert die
 Empfehlung, die Schraffur weist auf Extrapolation hin. Ein Klick zeigt die
 Werte der ausgewählten Zelle und markiert die passende Zeile unter **Tabelle**.
+Die pinkfarbene Linie in **Diagramm** und **Score-Map** zeigt den analytisch
+berechneten, auf den SPS-Sollwert skalierten Referenzdruck. Die Linie ist auf
+den ausgewerteten Druckbereich begrenzt. Bei reinem ML und Semi-PI ist die
+Referenz eine von den Modelleingaben unabhängige Anzeigegröße.
 Die regulären trainierbaren Modelltypen sind Gaußprozess, Random Forest und das
 MLP mit zwei versteckten Schichten (32 und 16 Neuronen). Die Modellauswahl zeigt
 den beim Training verwendeten Ansatz **Reines ML**, **Semi-PI Features** oder

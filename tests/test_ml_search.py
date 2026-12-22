@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QPointF, Qt
 from PyQt6.QtTest import QTest
 from test_analytical_model import pose
 from test_engine import parameters
@@ -28,6 +28,7 @@ from bibazu_autotune.ml.model_catalog import ModelPicker
 from bibazu_autotune.ml.offset_coverage import OFFSET_TRAINING_SETUPS
 from bibazu_autotune.ml.recommendation import RecommendationDialog
 from bibazu_autotune.ml.search import GridRange, grid_axes, score_grid
+from bibazu_autotune.pressure_reference_view import REFERENCE_COLOR, reference_path
 
 
 def test_grid_prefers_lower_setpoints_and_checks_bounds():
@@ -429,6 +430,7 @@ def test_scored_grid_links_maps_and_table_and_clears_after_input_change(
     pytest.importorskip("threadpoolctl")
     context = SimpleNamespace(
         analytical_gauge=lambda duration: 1500 + duration,
+        reference_sps_mbar=lambda gauge: gauge * 2 - 2250,
         row=lambda p, duration, ref: (p, duration, ref, *([1.0] * (len(FEATURES) - 3))),
     )
 
@@ -469,6 +471,16 @@ def test_scored_grid_links_maps_and_table_and_clears_after_input_change(
         score_map = dialog.score_map
         assert score_map.points == chart.points
         assert score_map.locations == chart.locations
+        assert chart.references == score_map.references == [950, 970]
+        left, right = [chart.cell_rect(chart.plot_area(), column, 0).center() for column in (0, 1)]
+        on_line = left + (right - left) * (150 / 400)
+        image = chart.grab().toImage()
+        pixel = on_line.toPoint()
+        assert any(
+            image.pixelColor(pixel.x() + dx, pixel.y() + dy) == REFERENCE_COLOR
+            for dx in range(-2, 3)
+            for dy in range(-2, 3)
+        )
         assert score_map.selected_row == chart.selected_row == 0
         best_score = chart.points[0].selection_score
         score_text = f"{best_score:.4f}"
@@ -489,6 +501,7 @@ def test_scored_grid_links_maps_and_table_and_clears_after_input_change(
         assert dialog.grid.rows[dialog.table.currentIndex().row()].pulse_duration_ms == 110
         QTest.keyClick(chart, Qt.Key.Key_Down)
         assert "800 mbar SPS / 100 ms" in dialog.point_details.text()
+        assert "950.00 mbar SPS" in dialog.point_details.text()
 
         score_tab = score_map.parentWidget()
         assert dialog.views.tabText(dialog.views.indexOf(score_tab)) == "Score-Map"
@@ -507,6 +520,7 @@ def test_scored_grid_links_maps_and_table_and_clears_after_input_change(
         dialog.pressure[0].setValue(900)
         assert chart.image.isNull()
         assert score_map.image.isNull()
+        assert chart.references == score_map.references == []
         assert dialog.grid.rowCount() == 0
         assert not dialog.probability.isEnabled()
         assert not dialog.point_details.text()
@@ -515,3 +529,21 @@ def test_scored_grid_links_maps_and_table_and_clears_after_input_change(
             dialog.worker.wait(5000)
             qt_application.processEvents()
         dialog.close()
+
+
+def test_reference_curve_interpolates_and_clips_at_grid_limits():
+    # Uneven pressure intervals and transposed axes are used in the review table.
+    path = reference_path(
+        [1000, 1200, 1800],
+        [20, 40, 60],
+        [50, 150, 250, 350],
+        [800, 1400, None, 2000],
+        horizontal=False,
+    )
+    assert path.elementCount() == 2
+    start, end = [path.elementAt(i) for i in range(2)]
+    assert QPointF(start.x, start.y) == QPointF(50 + 100 / 3, 20)
+    assert end.x == 150
+    assert end.y == pytest.approx(40 + 20 / 3)
+    assert reference_path([1000], [20], [50], [1000], horizontal=True).elementCount() > 0
+    assert reference_path([1000], [20], [50], [1500], horizontal=True).isEmpty()

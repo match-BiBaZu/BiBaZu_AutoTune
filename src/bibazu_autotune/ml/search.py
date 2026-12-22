@@ -90,7 +90,8 @@ def _selection_scores(pressures, durations, flip_probabilities):
     return scores
 
 
-def score_grid(model, context, pressure, duration):
+def score_grid(model, context, pressure, duration, *, include_reference=False):
+    """Rank setpoints and optionally calculate additional analytical values for display."""
     from threadpoolctl import threadpool_limits
 
     pressures, durations = grid_axes(pressure, duration)
@@ -135,12 +136,26 @@ def score_grid(model, context, pressure, duration):
                 rows.extend(tuple(row[i] for i in ml_columns) for row in no_pressure_rows)
             else:
                 rows.extend(no_pressure_rows)
-            continue
-        reference = context.analytical_gauge(duration_ms)
+            if not include_reference:
+                continue
+            try:
+                reference = context.analytical_gauge(duration_ms)
+            except (ValueError, OverflowError):
+                continue
+        else:
+            reference = context.analytical_gauge(duration_ms)
         analytical_by_duration[duration_ms] = reference
         sps_reference = context.reference_sps_mbar(reference) if needs_sps_reference else None
+        if include_reference and not needs_sps_reference:
+            # The plot reference is optional for models that do not use it as a feature.
+            try:
+                sps_reference = context.reference_sps_mbar(reference)
+            except (ValueError, OverflowError):
+                pass
         if sps_reference is not None:
             sps_reference_by_duration[duration_ms] = sps_reference
+        if without_pressure:
+            continue
         tail = (sps_reference,) if residual else ()
         for value in pressures:
             relative = relative_pressure_values(value, sps_reference) if with_relative else ()

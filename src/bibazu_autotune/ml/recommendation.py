@@ -26,6 +26,7 @@ from ..analytical_model import (
     ModelConfiguration,
     resolve_turn,
 )
+from ..pressure_reference_view import reference_label, reference_swatch
 from ..recipes import LIMITS
 from .artifacts import FLIP_CLASSES, load_model, model_directory
 from .features import context_for_candidate
@@ -188,6 +189,7 @@ class SearchWorker(QThread):
                     self.context,
                     self.pressure,
                     self.duration,
+                    include_reference=True,
                 ),
             )
         except ImportError:
@@ -248,6 +250,7 @@ class RecommendationDialog(QDialog):
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         self.views = QTabWidget()
+        self.reference_legends = []
         self.probability = QComboBox()
         self.heatmap = GridHeatmap()
         self.add_map_tab("Diagramm", self.heatmap, self.probability)
@@ -374,6 +377,15 @@ class RecommendationDialog(QDialog):
             swatch.setPixmap(legend_swatch(extrapolation))
             controls.addWidget(swatch)
             controls.addWidget(QLabel(caption))
+        swatch = QLabel()
+        swatch.setPixmap(reference_swatch())
+        label = QLabel()
+        label.setToolTip(
+            "Analytischer Überdruck, auf den SPS-Sollwert skaliert. p_SPS = a · p_analytisch + b"
+        )
+        controls.addWidget(swatch)
+        controls.addWidget(label)
+        self.reference_legends.append((swatch, label))
         layout.addLayout(controls)
         layout.addWidget(heatmap, 1)
         self.views.addTab(chart, title)
@@ -551,6 +563,10 @@ class RecommendationDialog(QDialog):
         self.grid.show_points(rows)
         self.heatmap.set_points(rows)
         self.score_map.set_points(rows)
+        for swatch, label in self.reference_legends:
+            label.setText(reference_label(self.heatmap.pressures, self.heatmap.references))
+            swatch.setVisible(bool(rows))
+            label.setVisible(bool(rows))
         self.probability.blockSignals(True)
         self.probability.clear()
         self.probability.setEnabled(bool(rows))

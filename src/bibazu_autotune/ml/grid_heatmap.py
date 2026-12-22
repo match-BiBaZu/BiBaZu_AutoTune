@@ -13,6 +13,8 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import QToolTip, QWidget
 
+from ..pressure_reference_view import draw_reference_path, reference_path
+
 CLASS_LABELS = {"flipped": "Flip", "not_flipped": "Kein Flip", "overflipped": "Überdreht"}
 COLORS = ("#29275e", "#355f8d", "#23888d", "#5cbd76", "#f6df67")
 RECOMMENDATION = QColor("#ffd166")
@@ -92,6 +94,8 @@ class GridHeatmap(QWidget):
         self.points = points
         self.pressures = sorted({point.pressure_mbar for point in points})
         self.durations = sorted({point.pulse_duration_ms for point in points})
+        references = {point.pulse_duration_ms: point.reference_sps_mbar for point in points}
+        self.references = [references[duration] for duration in self.durations]
         pressure_indices = {value: index for index, value in enumerate(self.pressures)}
         duration_indices = {value: index for index, value in enumerate(self.durations)}
         self.locations = [
@@ -191,6 +195,14 @@ class GridHeatmap(QWidget):
             if point.outside_features:
                 extrapolations.addRect(self.cell_rect(area, *location))
         painter.fillPath(extrapolations, HATCH)
+        path = reference_path(
+            self.pressures,
+            [self.cell_rect(area, column, 0).center().x() for column in range(len(self.pressures))],
+            [self.cell_rect(area, 0, row).center().y() for row in range(len(self.durations))],
+            self.references,
+            horizontal=True,
+        )
+        draw_reference_path(painter, path)
         painter.restore()
         painter.drawRect(area)
         self.draw_axes(painter, area)
