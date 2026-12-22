@@ -51,8 +51,13 @@ Im **Diagramm** zeigt die Heatmap die geschätzte Wahrscheinlichkeit je
 Kombination. Die Klassen lassen sich umschalten. Eine Umrandung markiert die
 Empfehlung, die Schraffur weist auf Extrapolation hin. Ein Klick zeigt die
 Werte der ausgewählten Zelle und markiert die passende Zeile unter **Tabelle**.
-Die Modellauswahl kennzeichnet Gaußprozess und Random Forest
-und die MLP-Varianten einschließlich des ordinalen MLP mit **Physics-Informed Features**.
+Die regulären trainierbaren Modelltypen sind Gaußprozess, Random Forest und das
+MLP mit zwei versteckten Schichten (32 und 16 Neuronen). Die Modellauswahl zeigt
+den beim Training verwendeten Ansatz **Reines ML**, **Semi-PI Features** oder
+**Physics-Informed Features** an.
+Das Vier-Schichten-MLP und das ordinale MLP sind aus der aktiven Modellauswahl
+ausgeschieden. Ihre bisherigen Modellartefakte und Prüfberichte dienen der
+Versuchsdokumentation.
 Der **Residual-Gaußprozess (OvR)** unter **Residual Learning** verwendet den
 SPS-Referenzdruck der ersten Kippkante als Ausgangspunkt und lernt aus den
 Versuchen die Wahrscheinlichkeiten der vollständigen Zieldrehung. Sein Raster
@@ -66,10 +71,20 @@ darunter drei binäre Merkmale für die Kippachse X, Y oder Z sowie die Differen
 Verhältnis zwischen SPS-Druck und SPS-Referenzdruck. Länge, Breite, Höhe und
 Kippkantenlänge werden in der Ausgangspose in Anlagenkoordinaten bestimmt. Ein
 punktförmiger Kippkontakt hat eine Kippkantenlänge von 0 mm.
-`physics-fill-2x2x2-axis-v3` ergänzt acht Füllgrade der STL in der Ausgangspose.
-`residual-axis-v3` und `residual-fill-2x2x2-axis-v3` ergänzen den SPS-Referenzdruck
-für die analytischen Priors der Residualmodelle.
-Vorhandene Modelle mit den bisherigen Merkmalsätzen können weiter verwendet werden.
+Die Vergleichsmerkmalsätze sind aufeinander aufbauend definiert. Alle verwenden
+den aufgezeichneten Offset und acht Füllgrade der STL in der Ausgangspose.
+
+| Merkmalsatz | Merkmale | Eingaben |
+|---|---:|---|
+| Reines ML (`ml-fill-2x2x2-axis-v1`) | 20 | SPS-Druck, Impulsdauer, Offset, Bandgeschwindigkeit, Verzögerung, Zielwinkel, drei Kippachsen-Indikatoren, Länge, Breite, Höhe, acht STL-Füllgrade |
+| Semi-PI (`semi-pi-fill-2x2x2-axis-v1`) | 26 | Reines ML, zusätzlich Masse, Trägheitsmoment um die Kippachse, Schwerpunkt-Höhenzunahme, wirksamer Hebelarm, wirksame Strahlfläche und Kippkantenlänge |
+| PI (`physics-fill-2x2x2-axis-v3`) | 29 | Semi-PI, zusätzlich analytischer Überdruck, Differenz und Verhältnis des SPS-Drucks zur SPS-Referenz |
+| Residual PI (`residual-fill-2x2x2-axis-v3`) | 30 | PI, zusätzlich SPS-Referenzdruck für den analytischen Prior |
+
+Reines ML und Semi-PI erhalten ihre Vorhersagen ohne analytische Druckmerkmale.
+Der zusätzliche SPS-Referenzdruck bei Residual Learning ist Teil des jeweiligen
+physikalischen Priors. Modelle der weiterhin unterstützten Modelltypen können
+auch mit früheren Merkmalsversionen verwendet werden.
 Die zusätzlichen Geometriemerkmale erfordern ein neues Training.
 `H` zeigt von der aktiven Bandfläche weg, `L` folgt der Kippkante im vorgesehenen
 Drehsinn und `Q = H × L`. In Namen wie `fill_h1_q0_l1` steht 0 für die untere
@@ -477,15 +492,16 @@ mit der Bauteillänge, bei X mit der beschriebenen Zentrierung der Lochreihen.
 Die Trefferprüfung verwendet die STL-Projektion. Auch wenn die Kippmechanik
 scheitert, zeigt die Ergebnistabelle den berechenbaren Zylinder-Offset an.
 
-Am Zylindermantel ergibt der erste STL-Oberflächentreffer in Strahlrichtung den
-Abstand für jede beitragende Öffnung. Der eingestellte Abstand gilt an der
+Der erste STL-Oberflächentreffer in Strahlrichtung ergibt den lokalen Abstand jeder
+beitragenden Düsenöffnung. Der eingestellte Abstand gilt an der
 düsennächsten Bauteilebene. Mit dem daraus bestimmten lokalen Strahlradius `r`,
 dem Referenzradius `r₀` und dem Faktor `f` wird das geometrische Treffergewicht
 mit `max(0, 1 − f·(1 − (r₀/r)²))` multipliziert und auf 0,05 gerundet. Der Faktor
-unter **Treffer und Offset** beginnt bei 2,0 und kann in 0,1-Schritten erhöht
-und mit den Modellstandards gespeichert werden. Die wirksamen Gewichte fließen
-in die Strahlfläche und den wirksamen Hebelarm ein. Ebene Stirnflächen und
-Quader verwenden die geometrischen Gewichte.
+unter **Treffer und Offset** hat den Standardwert 1,0 und ist ab 0 in 0,1-Schritten
+einstellbar. Faktor 0 deaktiviert die Abstandsgewichtung. Die wirksamen Gewichte fließen
+in die Strahlfläche und den wirksamen Hebelarm ein. An ebenen, düsennächsten Flächen
+entsprechen sie den geometrischen Gewichten. Geneigte, gewölbte und zurückliegende
+Flächen werden anhand ihrer lokalen Abstände berücksichtigt.
 
 Mit Impulsdauer Δt und Hebelarm ℓ wird die erforderliche mittlere Kraft berechnet:
 

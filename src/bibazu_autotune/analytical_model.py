@@ -34,7 +34,7 @@ EPS = 1e-10
 DEFAULT_ROW_CENTER_M = 0.01244
 DEFAULT_NOZZLE_SPACING_M = 0.02488
 DEFAULT_OFFSET_INSET_FRACTION = 0.10
-MIN_CYLINDER_DISTANCE_LOSS_FACTOR = 2.0
+MIN_CYLINDER_DISTANCE_LOSS_FACTOR = 0.0
 CIRCULAR_RADIUS_TOLERANCE = 0.02
 
 
@@ -107,7 +107,7 @@ class ModelConfiguration:
     mounts: tuple[NozzleMount, ...] = field(default_factory=default_mounts)
     manual_axis: Axis | None = None
     manual_angle_deg: float = 90.0
-    cylinder_distance_loss_factor: float = MIN_CYLINDER_DISTANCE_LOSS_FACTOR
+    cylinder_distance_loss_factor: float = 1.0
 
     @property
     def center_span_m(self) -> float:
@@ -178,7 +178,7 @@ class ModelConfiguration:
             or not math.isfinite(factor)
             or factor < MIN_CYLINDER_DISTANCE_LOSS_FACTOR
         ):
-            raise ValueError("Der Faktor für die Abstandsabwertung muss endlich und ≥ 2 sein.")
+            raise ValueError("Der Faktor für die Abstandsabwertung muss endlich und ≥ 0 sein.")
         if not math.isfinite(self.spread_angle_deg) or not 0 <= self.spread_angle_deg < 180:
             raise ValueError("Strahlöffnungswinkel muss zwischen 0 und weniger als 180° liegen.")
         if not math.isfinite(self.kappa) or self.kappa <= 1:
@@ -704,7 +704,7 @@ def _weighted_lever(weights, levers):
     return float(np.dot(weights, levers) / weight_sum)
 
 
-def _cylinder_opening_distances(body, normal, shape, impact, reference_distance):
+def _opening_distances(body, normal, shape, impact, reference_distance):
     """Intersect parallel rays with the full mesh, keeping the nearest surface."""
     transverse = 3 - normal  # The jet normal is either Y or Z.
     triangles = body.vertices[body.faces][:, :, (0, transverse, normal)]
@@ -753,8 +753,14 @@ def _cylinder_opening_distances(body, normal, shape, impact, reference_distance)
     return tuple(distances)
 
 
-def _cylinder_distance_weighted_impact(body, normal, shape, impact, config):
-    distances = _cylinder_opening_distances(body, normal, shape, impact, config.distance_m)
+def _distance_weighted_impact(body, normal, shape, impact, config):
+    distances = _opening_distances(body, normal, shape, impact, config.distance_m)
+    if all(
+        distance is not None and distance <= config.distance_m + EPS
+        for weight, distance in zip(impact.weights, distances, strict=True)
+        if weight > 0
+    ):
+        return impact
     spread = math.tan(math.radians(config.spread_angle_deg) / 2)
     radius = impact.jet_radius_m
     weights = []
@@ -827,7 +833,18 @@ class AutomaticOffsetEstimator:
                 return None
         return self._estimate(body, turn, mount, None, config, shape, turn.axis != "x")
 
-    def at_offset(self, body, turn, mount, mechanics, config, offset_m, active_nozzles):
+    def at_offset(
+        self,
+        body,
+        turn,
+        mount,
+        mechanics,
+        config,
+        offset_m,
+        active_nozzles,
+        *,
+        legacy_cylinder_only=False,
+    ):
         """Evaluate jet contributions for an already executed or selected setup."""
         if not math.isfinite(offset_m) or not 0 <= offset_m <= 5:
             raise ValueError("Ungültiger SPS-Offset des Versuchs.")
@@ -841,6 +858,7 @@ class AutomaticOffsetEstimator:
             False,
             fixed_offset=offset_m,
             fixed_nozzles=tuple(active_nozzles),
+            legacy_cylinder_only=legacy_cylinder_only,
         )
 
     def _estimate(
@@ -855,6 +873,7 @@ class AutomaticOffsetEstimator:
         *,
         fixed_offset=None,
         fixed_nozzles=None,
+        legacy_cylinder_only=False,
     ):
         fixed = fixed_offset is not None
         group = nozzle_group(mount, config, active_nozzles=fixed_nozzles)
@@ -1000,8 +1019,12 @@ class AutomaticOffsetEstimator:
         ):
             raise ValueError("Strahlen erzeugen kein positives Kippmoment in Zielrichtung.")
         # Keep the projected-coverage criteria for offset and nozzle selection.
-        if body.circular_ends and body.circular_ends[0].axis_index != normal_index:
-            impact = _cylinder_distance_weighted_impact(body, normal_index, shape, impact, config)
+        # Earlier trained models used the same distance correction only on cylinder mantles.
+        if config.cylinder_distance_loss_factor > 0 and (
+            not legacy_cylinder_only
+            or (body.circular_ends and body.circular_ends[0].axis_index != normal_index)
+        ):
+            impact = _distance_weighted_impact(body, normal_index, shape, impact, config)
         return impact
 
 
@@ -1356,7 +1379,7 @@ class AnalyticalModel:
                 if impact.offset_length_m is not None and not impact.active_nozzles:
                     reason = "Keine Düse mit Volltreffer am berechneten Offset."
                 elif impact.opening_distances_m and impact.area_eff_m2 <= 0:
-                    reason = "Keine wirksame Strahlfläche nach Abstandsabwertung am Zylindermantel."
+                    reason = "Keine wirksame Strahlfläche nach Abstandsabwertung."
                 elif (impact.offset_length_m is not None or impact.opening_distances_m) and (
                     impact.lever_arm_m is None or impact.lever_arm_m <= EPS
                 ):

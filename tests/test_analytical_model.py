@@ -28,6 +28,11 @@ from bibazu_autotune.analytical_model import (
 )
 from bibazu_autotune.autotune import AutotunePipeline
 from bibazu_autotune.geometry import analyze_stl
+from bibazu_autotune.ml.features import (
+    LEGACY_FIXED_SETUP_METHOD,
+    context_for_candidate,
+    model_coefficients,
+)
 from bibazu_autotune.model_defaults import ModelDefaultsStore
 from bibazu_autotune.orientation_animation import rotate
 from bibazu_autotune.pressure_scaling import scale_pressure
@@ -134,7 +139,9 @@ def test_cylinder_mantle_weights_include_partial_hits_and_preserve_nozzle_select
         rotation_axis=axis,
         signed_angle_deg=angle,
     )
-    config = ModelConfiguration(distance_m=0.0174, half_hit_lower=0.1)
+    config = ModelConfiguration(
+        distance_m=0.0174, half_hit_lower=0.1, cylinder_distance_loss_factor=2
+    )
     values = parameters()
     for array in values["arrays"]:
         array["pulse_duration_ms"] = 50
@@ -172,12 +179,59 @@ def test_cylinder_distance_factor_default_round_trip_and_validation(tmp_path):
     store = ModelDefaultsStore(tmp_path / "defaults.json")
     store.path.write_text('{"schema_version": 2, "model_parameters": {}}', "utf-8")
     config = store.load().configuration
-    assert config.cylinder_distance_loss_factor == 2
+    assert config.cylinder_distance_loss_factor == 1
     store.save_parameters(replace(config, cylinder_distance_loss_factor=2.7), 1200)
     assert store.load().configuration.cylinder_distance_loss_factor == 2.7
-    for invalid in (1.9, float("nan"), float("inf"), True, "2"):
+    for factor in (0, 0.5, 1):
+        store.save_parameters(replace(config, cylinder_distance_loss_factor=factor), 1200)
+        assert store.load().configuration.cylinder_distance_loss_factor == factor
+    for invalid in (-0.1, float("nan"), float("inf"), True, "2"):
         with pytest.raises(ValueError, match="Abstandsabwertung"):
             replace(config, cylinder_distance_loss_factor=invalid).validate()
+
+
+def test_sloped_triangle_uses_local_distances_in_analytical_and_ml_setup(tmp_path):
+    path = tmp_path / "triangle.stl"
+    mesh = trimesh.creation.extrude_triangulation([[0, 0], [20, 10], [0, 20]], [[0, 1, 2]], 30)
+    # Extrude along X, with a triangular Y/Z section whose near face is z = y / 2.
+    mesh.apply_transform(np.array([[0, 0, 1, 0], [1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 0, 1]]))
+    mesh.export(path)
+    analysis = analyze_stl(path, density=1294)
+    source = [0, 0, 0, 1]
+    context = manual_context(
+        path.stem,
+        analysis.sha256,
+        source,
+        rotate(source, "y", 180),
+        rotation_axis="y",
+        signed_angle_deg=180,
+    )
+    config = ModelConfiguration()
+    values = parameters()
+    model = AnalyticalModel()
+    candidate = model.evaluate(analysis, context, values, config)[0]
+    baseline = model.evaluate(
+        analysis, context, values, replace(config, cylinder_distance_loss_factor=0)
+    )[0]
+
+    impact = candidate.impact
+    assert impact.offset_m == baseline.impact.offset_m
+    assert impact.active_nozzles == baseline.impact.active_nozzles == (1,)
+    assert impact.geometric_weights == baseline.impact.geometric_weights
+    assert impact.opening_distances_m[:7] == pytest.approx(
+        [config.distance_m + point[1] / 2 for point in impact.points_m[:7]]
+    )
+    assert impact.weights[:8] == (0.9, 0.75, 0.7, 0.6, 0.55, 0.5, 0.2, 0.0)
+    assert impact.area_eff_m2 == pytest.approx(4.2 * math.pi * config.jet_radius_m**2)
+    assert candidate.pressure.gauge_pa > baseline.pressure.gauge_pa
+
+    features = context_for_candidate(analysis, candidate, config, values, source_quaternion=source)
+    assert features.fixed_setup().area_eff_m2 == pytest.approx(impact.area_eff_m2)
+    old_model = features.fixed_setup(
+        coefficients=model_coefficients(replace(config, cylinder_distance_loss_factor=2)),
+        setup_method=LEGACY_FIXED_SETUP_METHOD,
+    )
+    assert old_model.area_eff_m2 == pytest.approx(baseline.impact.area_eff_m2)
 
 
 @pytest.mark.parametrize("axis,angle", [("x", 90), ("y", -90), ("z", 90)])

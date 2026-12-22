@@ -15,7 +15,13 @@ from test_model_gui import prepare
 from test_nozzle_groups import box_analysis
 
 from bibazu_autotune.analytical_model import AnalyticalPressureModel, ModelConfiguration
-from bibazu_autotune.ml.artifacts import FLIP_CLASSES, GP_MODEL_KIND, ORDINAL_GP_MODEL_KIND
+from bibazu_autotune.ml.artifacts import (
+    FLIP_CLASSES,
+    FOUR_LAYER_MLP_MODEL_KIND,
+    GP_MODEL_KIND,
+    ORDINAL_GP_MODEL_KIND,
+    ORDINAL_MLP_MODEL_KIND,
+)
 from bibazu_autotune.ml.features import FEATURES, context_for_candidate, context_from_snapshot
 from bibazu_autotune.ml.grid_heatmap import heatmap_color
 from bibazu_autotune.ml.model_catalog import ModelPicker
@@ -377,6 +383,10 @@ def test_model_picker_filters_sorts_and_preserves_selection_on_reload(
     )
     write_model(tmp_path / "legacy", GP_MODEL_KIND)
     write_model(tmp_path / "one-layer", "mlp_classifier", "2026-03-01T15:00:00+00:00", 600)
+    write_model(
+        tmp_path / "four-layer", FOUR_LAYER_MLP_MODEL_KIND, "2026-03-02T15:00:00+00:00", 600
+    )
+    write_model(tmp_path / "ordinal-mlp", ORDINAL_MLP_MODEL_KIND, "2026-03-03T15:00:00+00:00", 600)
     write_model(tmp_path / ".training-staging", GP_MODEL_KIND, "2026-12-01T15:00:00+00:00", 1500)
     invalid = tmp_path / "invalid"
     invalid.mkdir()

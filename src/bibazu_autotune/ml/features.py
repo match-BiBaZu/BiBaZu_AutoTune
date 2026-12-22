@@ -23,7 +23,8 @@ from .material_fill import FILL_FEATURES, material_fills
 
 FEATURE_VERSION = "physics-v1"
 ANALYTICAL_TRAINING = "analytical_training"
-FIXED_SETUP_METHOD = "fixed-setup-v1"
+LEGACY_FIXED_SETUP_METHOD = "fixed-setup-v1"
+FIXED_SETUP_METHOD = "fixed-setup-v2"
 MODEL_COEFFICIENT_FIELDS = (
     "spread_angle_deg",
     "drag_coefficient",
@@ -71,6 +72,8 @@ AXIS_GEOMETRY_FILL_VERSION = "physics-fill-2x2x2-axis-v3"
 AXIS_RESIDUAL_GEOMETRY_VERSION = "residual-axis-v3"
 AXIS_RESIDUAL_GEOMETRY_FILL_VERSION = "residual-fill-2x2x2-axis-v3"
 AXIS_GEOMETRY_NO_ANALYTICAL_PRESSURE_VERSION = "physics-no-analytical-pressure-axis-v2"
+ML_GEOMETRY_FILL_VERSION = "ml-fill-2x2x2-axis-v1"
+SEMI_PI_GEOMETRY_FILL_VERSION = "semi-pi-fill-2x2x2-axis-v1"
 ROTATION_AXES = ("x", "y", "z")
 AXIS_FEATURES = tuple((f"rotation_axis_{axis}", "1") for axis in ROTATION_AXES)
 RELATIVE_PRESSURE_FEATURES = (("pressure_difference_mbar", "mbar SPS"), ("pressure_ratio", "1"))
@@ -87,6 +90,8 @@ GEOMETRY_VERSIONS = frozenset(
         AXIS_RESIDUAL_GEOMETRY_VERSION,
         AXIS_RESIDUAL_GEOMETRY_FILL_VERSION,
         AXIS_GEOMETRY_NO_ANALYTICAL_PRESSURE_VERSION,
+        ML_GEOMETRY_FILL_VERSION,
+        SEMI_PI_GEOMETRY_FILL_VERSION,
     )
 )
 RELATIVE_PRESSURE_VERSIONS = frozenset(
@@ -120,6 +125,8 @@ NO_ANALYTICAL_PRESSURE_VERSIONS = frozenset(
         NO_ANALYTICAL_PRESSURE_VERSION,
         AXIS_NO_ANALYTICAL_PRESSURE_VERSION,
         AXIS_GEOMETRY_NO_ANALYTICAL_PRESSURE_VERSION,
+        ML_GEOMETRY_FILL_VERSION,
+        SEMI_PI_GEOMETRY_FILL_VERSION,
     )
 )
 BASE_VERSION_BY_FILL = {
@@ -127,6 +134,10 @@ BASE_VERSION_BY_FILL = {
     AXIS_FILL_VERSION: AXIS_FEATURE_VERSION,
     AXIS_RELATIVE_FILL_VERSION: AXIS_RELATIVE_FEATURE_VERSION,
     AXIS_GEOMETRY_FILL_VERSION: AXIS_GEOMETRY_FEATURE_VERSION,
+}
+FILL_BASE_VERSIONS = frozenset(BASE_VERSION_BY_FILL) | {
+    ML_GEOMETRY_FILL_VERSION,
+    SEMI_PI_GEOMETRY_FILL_VERSION,
 }
 RESIDUAL_REFERENCE = ("reference_sps_mbar", "mbar SPS")
 RESIDUAL_VERSION_BY_BASE = {
@@ -186,6 +197,24 @@ FEATURES_BY_VERSION.update(
         + GEOMETRY_FEATURES,
     }
 )
+FEATURES_BY_VERSION[SEMI_PI_GEOMETRY_FILL_VERSION] = (
+    _SETPOINT_FEATURES + _CONTEXT_FEATURES + AXIS_FEATURES + FILL_FEATURES + GEOMETRY_FEATURES
+)
+SEMI_PI_FEATURE_NAMES = frozenset(
+    (
+        "mass_kg",
+        "inertia_axis_kg_m2",
+        "delta_h_m",
+        "lever_arm_m",
+        "area_eff_m2",
+        "tipping_edge_length_mm",
+    )
+)
+FEATURES_BY_VERSION[ML_GEOMETRY_FILL_VERSION] = tuple(
+    feature
+    for feature in FEATURES_BY_VERSION[SEMI_PI_GEOMETRY_FILL_VERSION]
+    if feature[0] not in SEMI_PI_FEATURE_NAMES
+)
 LEGACY_RESIDUAL_FEATURE_WIDTHS = frozenset(
     len(FEATURES_BY_VERSION[v]) for v in LEGACY_RESIDUAL_VERSIONS
 )
@@ -196,6 +225,12 @@ def feature_list(version):
     if not isinstance(version, str) or version not in FEATURES_BY_VERSION:
         raise ValueError("Das Modell verwendet einen anderen Merkmalsatz.")
     return FEATURES_BY_VERSION[version]
+
+
+def feature_indices(source_version, target_version):
+    """Select a feature subset in the target schema's column order."""
+    source = {name: index for index, (name, _) in enumerate(feature_list(source_version))}
+    return tuple(source[name] for name, _ in feature_list(target_version))
 
 
 def target_angle_column(version):
@@ -385,9 +420,19 @@ def context_for_candidate(
 
 
 def context_for_fixed_setup(
-    analysis, source_quaternion, turn, mount, configuration, parameters, *, coefficients=None
+    analysis,
+    source_quaternion,
+    turn,
+    mount,
+    configuration,
+    parameters,
+    *,
+    coefficients=None,
+    setup_method=FIXED_SETUP_METHOD,
 ):
     """Reconstruct physics for the given SPS offset and activated nozzles."""
+    if setup_method not in (FIXED_SETUP_METHOD, LEGACY_FIXED_SETUP_METHOD):
+        raise ValueError("Unbekannte analytische Berechnungsgrundlage des ML-Modells.")
     config = (
         configuration
         if coefficients is None
@@ -400,7 +445,14 @@ def context_for_fixed_setup(
     body = orient_body(analysis, {"source_quaternion_xyzw": source_quaternion})
     mechanics = tipping_mechanics(body, turn, mount, config)
     impact = AutomaticOffsetEstimator().at_offset(
-        body, turn, mount, mechanics, config, array["offset_mm"] / 1000, active
+        body,
+        turn,
+        mount,
+        mechanics,
+        config,
+        array["offset_mm"] / 1000,
+        active,
+        legacy_cylinder_only=setup_method == LEGACY_FIXED_SETUP_METHOD,
     )
     return FeatureContext(
         config,
@@ -422,6 +474,7 @@ def context_for_fixed_setup(
             mount,
             configuration,
             parameters,
+            setup_method=setup_method,
         ),
         rotation_axis=turn.axis,
         geometry=geometry_features(body, mechanics),

@@ -16,7 +16,14 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
-from .artifacts import FLIP_MODEL_LABELS, MODEL_APPROACH_LABELS, model_approach, read_metadata
+from .artifacts import (
+    FLIP_MODEL_LABELS,
+    FOUR_LAYER_MLP_MODEL_KIND,
+    MODEL_APPROACH_LABELS,
+    ORDINAL_MLP_MODEL_KIND,
+    model_approach,
+    read_metadata,
+)
 from .offset_coverage import OFFSET_TRAINING_SETUPS
 
 
@@ -86,8 +93,12 @@ def read_catalog(directory):
             continue
         try:
             metadata = read_metadata(path)
-            if metadata.get("model_kind") == "mlp_classifier":
-                continue  # Retired one-layer MLP exports are no longer selectable.
+            if metadata.get("model_kind") in (
+                "mlp_classifier",
+                FOUR_LAYER_MLP_MODEL_KIND,
+                ORDINAL_MLP_MODEL_KIND,
+            ):
+                continue  # Retired MLP exports remain on disk for historical comparisons.
             approach = MODEL_APPROACH_LABELS.get(model_approach(metadata))
         except FileNotFoundError:
             continue

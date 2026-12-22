@@ -71,6 +71,7 @@ def test_geometry_view_updates_density_and_unit_and_clears_pending_values(offlin
     window, services, errors, wait = offline_window
     settings = window.autotune_settings
     panel = settings.geometry_panel
+    settings.density.setText("1200")
     settings.set_mesh(write_box(tmp_path / "box.stl"))
     wait(lambda: settings.analysis is not None)
     assert values(panel)["Masse"][0] == "28.8"

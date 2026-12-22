@@ -16,7 +16,11 @@ from bibazu_autotune.analytical_model import (
 )
 from bibazu_autotune.autotune import AutotunePipeline
 from bibazu_autotune.geometry import analyze_stl
-from bibazu_autotune.ml.features import context_for_candidate, context_for_fixed_setup
+from bibazu_autotune.ml.features import (
+    LEGACY_FIXED_SETUP_METHOD,
+    context_for_candidate,
+    context_for_fixed_setup,
+)
 from bibazu_autotune.orientation_animation import rotate
 
 DL1A_POSES = (
@@ -28,16 +32,16 @@ DL1A_POSES = (
 
 
 @pytest.mark.parametrize(
-    "source,target,axis,angle,array,pressure_pa",
+    "source,target,axis,angle,array,pressure_pa,legacy_pressure_pa",
     [
-        (0, 1, "y", -180, 2, 188530),
-        (1, 0, "y", 180, 2, 207600),
-        (2, 1, "z", 180, 1, 188530),
-        (3, 0, "z", -180, 1, 207600),
+        (0, 1, "y", -180, 2, 266884, 188530),
+        (1, 0, "y", 180, 2, 295800, 207600),
+        (2, 1, "z", 180, 1, 266875, 188530),
+        (3, 0, "z", -180, 1, 295797, 207600),
     ],
 )
 def test_dl1a_uses_fixed_prism_axis_and_shares_pressure_with_ml(
-    source, target, axis, angle, array, pressure_pa
+    source, target, axis, angle, array, pressure_pa, legacy_pressure_pa
 ):
     path = Path(__file__).parent / "fixtures" / "workpieces" / "Dl1a.stl"
     analysis = analyze_stl(path, density=1150)
@@ -67,6 +71,16 @@ def test_dl1a_uses_fixed_prism_axis_and_shares_pressure_with_ml(
         analysis, DL1A_POSES[source], candidate.turn, candidate.mount, config, params
     )
     assert fixed.analytical_gauge(50) == pytest.approx(features.analytical_gauge(50))
+    legacy = context_for_fixed_setup(
+        analysis,
+        DL1A_POSES[source],
+        candidate.turn,
+        candidate.mount,
+        config,
+        params,
+        setup_method=LEGACY_FIXED_SETUP_METHOD,
+    )
+    assert legacy.analytical_gauge(50) * 100 == pytest.approx(legacy_pressure_pa, abs=15)
 
 
 def _step_mesh(*, mirrored=False, tapered=False):

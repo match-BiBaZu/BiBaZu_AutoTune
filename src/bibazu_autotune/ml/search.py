@@ -8,13 +8,17 @@ from ..recipes import LIMITS
 from .features import (
     ANALYTICAL_TRAINING,
     AXIS_VERSIONS,
-    BASE_VERSION_BY_FILL,
     BASE_VERSION_BY_RESIDUAL,
     FEATURE_VERSION,
+    FILL_BASE_VERSIONS,
     FIXED_SETUP_METHOD,
     GEOMETRY_VERSIONS,
+    LEGACY_FIXED_SETUP_METHOD,
+    ML_GEOMETRY_FILL_VERSION,
     NO_ANALYTICAL_PRESSURE_VERSIONS,
     RELATIVE_PRESSURE_VERSIONS,
+    SEMI_PI_GEOMETRY_FILL_VERSION,
+    feature_indices,
     feature_list,
     relative_pressure_values,
     setpoint,
@@ -92,12 +96,14 @@ def score_grid(model, context, pressure, duration):
     pressures, durations = grid_axes(pressure, duration)
     analytical = getattr(model, "metadata", {}).get(ANALYTICAL_TRAINING)
     if analytical is not None:
-        if analytical.get("method") != FIXED_SETUP_METHOD:
+        if analytical.get("method") not in (FIXED_SETUP_METHOD, LEGACY_FIXED_SETUP_METHOD):
             raise ValueError("Unbekannte analytische Berechnungsgrundlage des ML-Modells.")
         if context.fixed_setup is None:
             raise ValueError("STL und Versuchsaufbau für die Neuberechnung fehlen.")
         context = replace(
-            context.fixed_setup(coefficients=analytical["coefficients"]),
+            context.fixed_setup(
+                coefficients=analytical["coefficients"], setup_method=analytical["method"]
+            ),
             conveyor_speed_mm_per_sec=context.conveyor_speed_mm_per_sec,
             delay_ms=context.delay_ms,
         )
@@ -106,22 +112,33 @@ def score_grid(model, context, pressure, duration):
     residual = version in BASE_VERSION_BY_RESIDUAL
     with_relative = version in RELATIVE_PRESSURE_VERSIONS
     base_version = BASE_VERSION_BY_RESIDUAL.get(version, version)
+    without_pressure = version in NO_ANALYTICAL_PRESSURE_VERSIONS
+    needs_sps_reference = residual or with_relative
     axes = context.axis_values() if version in AXIS_VERSIONS else ()
-    fills = context.fill_values() if base_version in BASE_VERSION_BY_FILL else ()
+    fills = context.fill_values() if base_version in FILL_BASE_VERSIONS else ()
     geometry = context.geometry_values() if version in GEOMETRY_VERSIONS else ()
+    ml_columns = (
+        feature_indices(SEMI_PI_GEOMETRY_FILL_VERSION, version)
+        if version == ML_GEOMETRY_FILL_VERSION
+        else None
+    )
     rows = []
     analytical_by_duration = {}
     sps_reference_by_duration = {}
     for duration_ms in durations:
-        if version in NO_ANALYTICAL_PRESSURE_VERSIONS:
-            rows.extend(
-                context.row_without_analytical_pressure(p, duration_ms) + axes + geometry
+        if without_pressure:
+            no_pressure_rows = (
+                context.row_without_analytical_pressure(p, duration_ms) + axes + fills + geometry
                 for p in pressures
             )
+            if ml_columns is not None:
+                rows.extend(tuple(row[i] for i in ml_columns) for row in no_pressure_rows)
+            else:
+                rows.extend(no_pressure_rows)
             continue
         reference = context.analytical_gauge(duration_ms)
         analytical_by_duration[duration_ms] = reference
-        sps_reference = context.reference_sps_mbar(reference) if residual or with_relative else None
+        sps_reference = context.reference_sps_mbar(reference) if needs_sps_reference else None
         if sps_reference is not None:
             sps_reference_by_duration[duration_ms] = sps_reference
         tail = (sps_reference,) if residual else ()

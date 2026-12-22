@@ -177,11 +177,12 @@ def test_cylinder_distance_factor_is_saved_and_hits_are_visible(offline_window, 
     panel = window.autotune_settings.model_panel
     panel.density.setText("1200")
     field, _ = panel.fields["cylinder_distance_loss_factor"]
-    assert field.value() == field.minimum() == 2
+    assert field.value() == 1
+    assert field.minimum() == 0
     field.stepUp()
-    assert field.value() == 2.1
+    assert field.value() == 1.1
     panel.save_parameters_button.click()
-    assert panel.defaults_store.load().configuration.cylinder_distance_loss_factor == 2.1
+    assert panel.defaults_store.load().configuration.cylinder_distance_loss_factor == 1.1
 
     panel.fields["distance_m"][0].setValue(17.4)
     source = rotate([0, 0, 0, 1], "y", 90)
@@ -192,6 +193,6 @@ def test_cylinder_distance_factor_is_saved_and_hits_are_visible(offline_window, 
     window.calculate_autotune()
     wait(lambda: window.autotune_settings.model_result is not None)
     details = window.autotune_results.details.toPlainText()
-    assert "Abstandsgewichtung am Zylindermantel in Schritten von 0,05" in details
+    assert "Abstandsgewichtung anhand der STL-Oberfläche in Schritten von 0,05" in details
     assert "Düsenabstand [mm]" in details and "geometrisches Gewicht" in details
     assert not services.calls and not errors

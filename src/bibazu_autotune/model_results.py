@@ -272,7 +272,7 @@ class CalculationResultsWidget(QWidget):
                 f"Strahlradius [mm]: {i.jet_radius_m * 1000:.6g}",
             ]
             if i.opening_distances_m:
-                lines.append("Abstandsgewichtung am Zylindermantel in Schritten von 0,05.")
+                lines.append("Abstandsgewichtung anhand der STL-Oberfläche in Schritten von 0,05.")
             if i.lever_arm_m is not None:
                 reference = (
                     "Kippachse" if c.mechanics and c.mechanics.edge_m is None else "Kippkante"

@@ -176,11 +176,12 @@ class ModelPanel(QWidget):
         distance_loss.setSingleStep(0.1)
         distance_loss.setValue(config.cylinder_distance_loss_factor)
         distance_loss.setToolTip(
-            "Verstärkt den Gewichtsverlust mit zunehmendem Abstand am Zylindermantel. "
-            "Faktor 2 verdoppelt den Verlust vor der Rundung auf 0,05."
+            "Gewichtsverlust durch den tatsächlichen STL-Oberflächenabstand. "
+            "Faktor 0 deaktiviert die Abstandsabwertung, Faktor 1 verwendet den "
+            "aus der Strahlaufweitung berechneten Verlust."
         )
         self.fields["cylinder_distance_loss_factor"] = (distance_loss, 1)
-        forms["coverage"].addRow("Faktor für Abstandsabwertung am Zylindermantel", distance_loss)
+        forms["coverage"].addRow("Faktor für Abstandsabwertung", distance_loss)
         self.fields["offset_safety_m"][0].setToolTip(
             "Zusätzliche feste Reserve über Strahlradius und Randabstand hinaus. "
             "Gilt für X-Kippbewegungen und für die Y/Z-Strategie »Feste Reserve«. "

@@ -16,6 +16,8 @@ from .features import (
     FEATURE_VERSION,
     FEATURES,
     LEGACY_RESIDUAL_VERSIONS,
+    ML_GEOMETRY_FILL_VERSION,
+    SEMI_PI_GEOMETRY_FILL_VERSION,
     feature_list,
 )
 
@@ -33,6 +35,10 @@ RESIDUAL_MODEL_KINDS = frozenset(
 )
 PHYSICS_INFORMED_FEATURES = "physics_informed_features"
 PHYSICS_INFORMED_FEATURES_LABEL = "Physics-Informed Features"
+DATA_DRIVEN_FEATURES = "data_driven_features"
+DATA_DRIVEN_FEATURES_LABEL = "Reines ML"
+SEMI_PI_FEATURES = "semi_physics_informed_features"
+SEMI_PI_FEATURES_LABEL = "Semi-PI Features"
 RESIDUAL_LEARNING = "residual_learning"
 RESIDUAL_LEARNING_LABEL = "Residual Learning"
 FLIP_MODEL_LABELS = {
@@ -59,6 +65,8 @@ MODEL_APPROACH_BY_KIND = {
 }
 MODEL_APPROACH_LABELS = {
     PHYSICS_INFORMED_FEATURES: PHYSICS_INFORMED_FEATURES_LABEL,
+    DATA_DRIVEN_FEATURES: DATA_DRIVEN_FEATURES_LABEL,
+    SEMI_PI_FEATURES: SEMI_PI_FEATURES_LABEL,
     RESIDUAL_LEARNING: RESIDUAL_LEARNING_LABEL,
 }
 FLIP_CLASSES = ("not_flipped", "flipped", "overflipped")
@@ -125,6 +133,12 @@ def read_metadata(directory):
 
 def model_approach(metadata):
     expected = MODEL_APPROACH_BY_KIND.get(str(metadata.get("model_kind")))
+    if expected == PHYSICS_INFORMED_FEATURES:
+        version = metadata.get("feature_version")
+        if version == ML_GEOMETRY_FILL_VERSION:
+            expected = DATA_DRIVEN_FEATURES
+        elif version == SEMI_PI_GEOMETRY_FILL_VERSION:
+            expected = SEMI_PI_FEATURES
     # Older artifacts record the classifier and feature schema without an approach field.
     if metadata.get("model_approach", expected) != expected:
         raise ValueError("Modellansatz und Modelltyp passen nicht zusammen.")
@@ -182,7 +196,9 @@ def save_model(
         **metadata,
         "schema_version": 1 if legacy_format else SCHEMA_VERSION,
         "model_kind": model_kind,
-        "model_approach": MODEL_APPROACH_BY_KIND[model_kind],
+        "model_approach": model_approach(
+            {"model_kind": model_kind, "feature_version": feature_version}
+        ),
         "model_id": model_id,
         "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "feature_version": feature_version,
