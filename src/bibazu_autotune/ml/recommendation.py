@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 
-from PyQt6.QtCore import QAbstractTableModel, Qt, QThread
+from PyQt6.QtCore import QAbstractTableModel, Qt, QThread, pyqtSignal
 from PyQt6.QtGui import QBrush, QColor
 from PyQt6.QtWidgets import (
     QAbstractItemView,
@@ -199,9 +199,11 @@ class SearchWorker(QThread):
 
 
 class RecommendationDialog(QDialog):
+    work_finished = pyqtSignal()
+
     def __init__(self, context, part_hash, setup, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("ML-Empfehlung · Druck und Impulsdauer")
+        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint)
         self.resize(1080, 680)
         self.context = context
         self.part_hash = part_hash
@@ -339,6 +341,7 @@ class RecommendationDialog(QDialog):
         self.setup_error = ""
         self.worker = SetupWorker(analysis, pose, parameters, configuration, self)
         self.worker.finished.connect(lambda: self.show_setups(preferred_key))
+        self.worker.finished.connect(self.work_finished)
         self.invalidate()
         self.status.setText("Ermittle geeignete Arrays, Düsen und Offset …")
         self.worker.start()
@@ -437,6 +440,8 @@ class RecommendationDialog(QDialog):
 
     def select_model(self, model):
         self.selected_model = model
+        model_title = model.summary if model is not None else "Druck und Impulsdauer"
+        self.setWindowTitle(f"ML-Empfehlung · {model_title}")
         self.model_summary.setText(model.summary if model is not None else "—")
         self.model_summary.setToolTip(model.tooltip if model is not None else "")
         self.invalidate()
@@ -513,6 +518,7 @@ class RecommendationDialog(QDialog):
             context = replace(context, conveyor_speed_mm_per_sec=self.belt_speed.value())
         self.worker = SearchWorker(self.selected_model.path, context, pressure, duration, self)
         self.worker.finished.connect(self.show_result)
+        self.worker.finished.connect(self.work_finished)
         self.update_controls()
         self.worker.start()
 

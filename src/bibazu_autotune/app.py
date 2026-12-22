@@ -270,7 +270,7 @@ class MainWindow(QMainWindow):
         self.syncing_parameters = self.parameters_locked = self.has_local_parameters = False
         self.file_dialog_open = self.closing = False
         self.active_dialog = None
-        self.ml_dialog = None
+        self.ml_dialogs = []
         self.profile_template = {}
         self.profile_directory = Path(output_dir).parent / "profiles"
         self.source_preferences = QSettings("BiBaZu", "AutoTune")
@@ -366,7 +366,9 @@ class MainWindow(QMainWindow):
         self.autotune_results = CalculationResultsWidget()
         actions = QHBoxLayout()
         self.ml_button = self.button(actions, "ML-Empfehlung …", self.open_ml_recommendation)
-        self.ml_button.setToolTip("Druck und Impulsdauer offline schätzen.")
+        self.ml_button.setToolTip(
+            "Druck und Impulsdauer offline schätzen. Jeder Klick öffnet ein neues Fenster."
+        )
         self.calculate_button = self.button(
             actions, "Berechnung durchführen", self.calculate_autotune
         )
@@ -564,7 +566,7 @@ class MainWindow(QMainWindow):
     def open_ml_recommendation(self):
         from .ml.recommendation import RecommendationDialog
 
-        if not self.ml_button.isEnabled() or self.ml_dialog is not None:
+        if not self.ml_button.isEnabled():
             return
         candidate = self.autotune_results.selected_candidate()
         settings = self.autotune_settings
@@ -576,21 +578,20 @@ class MainWindow(QMainWindow):
             return
         analysis = settings.analysis
         dialog = RecommendationDialog(None, analysis.sha256, analysis.path.stem, self)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.finished.connect(lambda: self.ml_dialogs.remove(dialog))
+        dialog.work_finished.connect(self.close_if_stopping)
         settings.inputs_changed.connect(dialog.invalidate_setup)
         self.editor.parameters_changed.connect(dialog.invalidate_setup)
-        self.ml_dialog = dialog
-        try:
-            dialog.prepare_workpiece(
-                analysis,
-                copy.deepcopy(settings.context),
-                parameters,
-                configuration,
-                candidate.key if candidate is not None else None,
-            )
-            dialog.exec()
-        finally:
-            self.ml_dialog = None
-            dialog.deleteLater()
+        dialog.prepare_workpiece(
+            analysis,
+            copy.deepcopy(settings.context),
+            parameters,
+            configuration,
+            candidate.key if candidate is not None else None,
+        )
+        self.ml_dialogs.append(dialog)
+        dialog.show()
 
     def calculate_autotune(self):
         if self.state not in {"disconnected", "ready"} or self.file_dialog_open:
@@ -961,21 +962,21 @@ class MainWindow(QMainWindow):
             and not self.worker.isRunning()
             and not self.autotune_settings.workers_running()
             and not dialog_running
+            and all(dialog.worker is None for dialog in self.ml_dialogs)
         ):
             self.close()
 
     def closeEvent(self, event):
-        if self.ml_dialog is not None:
-            if self.ml_dialog.worker is not None:
-                event.ignore()
-                return
-            self.ml_dialog.reject()
         self.closing = True
+        self.update_autotune_controls()
         self.live_timer.stop()
         if self.active_dialog:
             self.active_dialog.reject()
+        for dialog in self.ml_dialogs.copy():
+            dialog.setEnabled(False)
+            dialog.reject()
         self.autotune_settings.stop()
-        if self.worker.isRunning() or self.autotune_settings.workers_running():
+        if self.ml_dialogs or self.worker.isRunning() or self.autotune_settings.workers_running():
             self.worker.stopping.set()
             self.state_label.setText("Sitzung wird beendet …")
             event.ignore()

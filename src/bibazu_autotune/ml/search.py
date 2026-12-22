@@ -1,6 +1,7 @@
 """Evaluate a grid of SPS setpoints for a fixed analytical setup."""
 
 from dataclasses import dataclass, replace
+from threading import Lock
 
 import numpy as np
 
@@ -25,6 +26,7 @@ from .features import (
 )
 
 MAX_POINTS = 10_000
+_prediction_lock = Lock()
 
 
 @dataclass(frozen=True)
@@ -173,7 +175,8 @@ def score_grid(model, context, pressure, duration, *, include_reference=False):
     outside = ((matrix < lower) & ~np.isclose(matrix, lower, rtol=1e-8, atol=1e-12)) | (
         (matrix > upper) & ~np.isclose(matrix, upper, rtol=1e-8, atol=1e-12)
     )
-    with threadpool_limits(limits=1):
+    # Native thread-pool limits are shared by concurrent recommendation windows.
+    with _prediction_lock, threadpool_limits(limits=1):
         probabilities = np.concatenate(
             [model.probabilities(matrix[i : i + 256]) for i in range(0, len(rows), 256)],
         )

@@ -180,26 +180,15 @@ def test_actual_autotune_candidate_and_archived_snapshot_share_features(
         archived.analytical_gauge(70),
     )
 
-    opened = []
-
-    def close_dialog(dialog):
-        wait(lambda: dialog.worker is None)
-        assert dialog.context.offset_mm == live.offset_mm
-        assert dialog.belt_speed.value() == live.conveyor_speed_mm_per_sec
-        opened.append(
-            (
-                dialog.status.text(),
-                [widget.value() for widget in dialog.pressure],
-                [widget.value() for widget in dialog.duration],
-            )
-        )
-        return dialog.result()
-
     monkeypatch.setattr("bibazu_autotune.ml.recommendation.model_directory", lambda: tmp_path)
-    monkeypatch.setattr(RecommendationDialog, "exec", close_dialog)
-    window.open_ml_recommendation()
-    status, pressure, duration = opened[0]
-    assert "kein trainiertes Modell" in status
+    window.ml_button.click()
+    (dialog,) = window.ml_dialogs
+    wait(lambda: dialog.worker is None)
+    assert dialog.context.offset_mm == live.offset_mm
+    assert dialog.belt_speed.value() == live.conveyor_speed_mm_per_sec
+    pressure = [widget.value() for widget in dialog.pressure]
+    duration = [widget.value() for widget in dialog.duration]
+    assert "kein trainiertes Modell" in dialog.status.text()
     assert pressure == [1000, 6000, 100]
     assert duration == [20, 100, 10]
     pressures, durations = grid_axes(GridRange(*pressure), GridRange(*duration))
@@ -242,30 +231,92 @@ def test_ml_recommendation_from_poses_without_calculation_or_plc(
     monkeypatch.setattr("bibazu_autotune.ml.recommendation.model_directory", lambda: tmp_path)
     monkeypatch.setattr("bibazu_autotune.ml.recommendation.load_model", lambda _: model)
 
-    def evaluate(dialog):
-        wait(lambda: dialog.worker is None)
-        assert dialog.setup_picker.count() > 0
-        assert not reference_durations
-        assert not dialog.search.isEnabled()
-        assert "Geplante Bandgeschwindigkeit" in dialog.status.text()
-        dialog.belt_speed.setValue(35)
-        dialog.pressure[1].setValue(dialog.pressure[0].value())
-        dialog.duration[1].setValue(dialog.duration[0].value())
-        dialog.search.click()
-        wait(lambda: dialog.worker is None)
-        assert dialog.grid.rowCount() == 1
-        assert "Vorschlag" in dialog.status.text()
-        dialog.belt_speed.setValue(40)
-        assert dialog.grid.rowCount() == 0
-        return dialog.result()
-
-    monkeypatch.setattr(RecommendationDialog, "exec", evaluate)
-    window.open_ml_recommendation()
+    window.ml_button.click()
+    (dialog,) = window.ml_dialogs
+    wait(lambda: dialog.worker is None)
+    assert dialog.setup_picker.count() > 0
+    assert not reference_durations
+    assert not dialog.search.isEnabled()
+    assert "Geplante Bandgeschwindigkeit" in dialog.status.text()
+    dialog.belt_speed.setValue(35)
+    dialog.pressure[1].setValue(dialog.pressure[0].value())
+    dialog.duration[1].setValue(dialog.duration[0].value())
+    dialog.search.click()
+    wait(lambda: dialog.worker is None)
+    assert dialog.grid.rowCount() == 1
+    assert "Vorschlag" in dialog.status.text()
+    dialog.belt_speed.setValue(40)
+    assert dialog.grid.rowCount() == 0
     assert speeds == [35]
     assert reference_durations == [20]
     assert settings.model_result is None
     assert window.state == "disconnected"
     assert window.editor.parameters() == before
+    assert not services.calls and not errors
+
+
+def test_ml_recommendation_windows_keep_models_and_results_independent(
+    offline_window, tmp_path, monkeypatch
+):
+    pytest.importorskip("threadpoolctl")
+    window, services, errors, wait = offline_window
+    prepare(window, wait, tmp_path)
+    standard, ordinal = tmp_path / "standard", tmp_path / "ordinal"
+    write_model(standard, GP_MODEL_KIND, name="Standard")
+    write_model(ordinal, ORDINAL_GP_MODEL_KIND, name="Ordinal")
+    monkeypatch.setattr("bibazu_autotune.ml.recommendation.model_directory", lambda: tmp_path)
+
+    def load_model(path):
+        flip = {standard: 0.75, ordinal: 0.25}[path]
+        return SimpleNamespace(
+            classes=("not_flipped", "flipped"),
+            feature_bounds=np.tile([0, 1e9], (len(FEATURES), 1)),
+            probabilities=lambda features: np.tile([1 - flip, flip], (len(features), 1)),
+            metadata={"part_groups": [], "validation": {"status": "validated"}},
+        )
+
+    monkeypatch.setattr("bibazu_autotune.ml.recommendation.load_model", load_model)
+    window.ml_button.click()
+    window.ml_button.click()
+    first, second = window.ml_dialogs
+    assert all(dialog.isVisible() and not dialog.isModal() for dialog in (first, second))
+    wait(lambda: first.worker is None and second.worker is None)
+    first.select_model(next(entry for entry in first.catalog if entry.path == standard))
+    second.select_model(next(entry for entry in second.catalog if entry.path == ordinal))
+    assert "Standard" in first.windowTitle() and "Ordinal" in second.windowTitle()
+    for dialog in (first, second):
+        dialog.belt_speed.setValue(35)
+        dialog.pressure[1].setValue(dialog.pressure[0].value())
+        dialog.duration[1].setValue(dialog.duration[0].value())
+        dialog.search.click()
+    wait(lambda: first.worker is None and second.worker is None)
+    assert first.grid.rows[0].flip_probability == 0.75
+    assert second.grid.rows[0].flip_probability == 0.25
+
+    second.belt_speed.setValue(40)
+    assert second.grid.rowCount() == 0
+    assert first.grid.rowCount() == 1 and first.belt_speed.value() == 35
+    second.close()
+    assert window.ml_dialogs == [first]
+    assert first.isVisible() and first.grid.rowCount() == 1
+
+    window.editor.speed.setValue(45)
+    assert first.grid.rowCount() == 0
+    assert "Aufbau geändert" in first.status.text()
+    assert not services.calls and not errors
+
+
+def test_main_window_waits_for_ml_setup_when_closing(offline_window, tmp_path, monkeypatch):
+    window, services, errors, wait = offline_window
+    prepare(window, wait, tmp_path)
+    monkeypatch.setattr("bibazu_autotune.ml.recommendation.model_directory", lambda: tmp_path)
+    window.ml_button.click()
+    (dialog,) = window.ml_dialogs
+    assert dialog.worker is not None
+    assert not window.close()
+    assert not window.ml_button.isEnabled()
+    wait(lambda: not window.isVisible())
+    assert not window.ml_dialogs
     assert not services.calls and not errors
 
 
