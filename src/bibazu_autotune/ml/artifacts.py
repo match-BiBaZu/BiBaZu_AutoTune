@@ -16,8 +16,8 @@ from .features import (
     FEATURE_VERSION,
     FEATURES,
     LEGACY_RESIDUAL_VERSIONS,
-    ML_GEOMETRY_FILL_VERSION,
-    SEMI_PI_GEOMETRY_FILL_VERSION,
+    ML_GEOMETRY_FILL_VERSIONS,
+    SEMI_PI_GEOMETRY_FILL_VERSIONS,
     feature_list,
 )
 
@@ -135,9 +135,9 @@ def model_approach(metadata):
     expected = MODEL_APPROACH_BY_KIND.get(str(metadata.get("model_kind")))
     if expected == PHYSICS_INFORMED_FEATURES:
         version = metadata.get("feature_version")
-        if version == ML_GEOMETRY_FILL_VERSION:
+        if version in ML_GEOMETRY_FILL_VERSIONS:
             expected = DATA_DRIVEN_FEATURES
-        elif version == SEMI_PI_GEOMETRY_FILL_VERSION:
+        elif version in SEMI_PI_GEOMETRY_FILL_VERSIONS:
             expected = SEMI_PI_FEATURES
     # Older artifacts record the classifier and feature schema without an approach field.
     if metadata.get("model_approach", expected) != expected:

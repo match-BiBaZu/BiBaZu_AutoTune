@@ -15,9 +15,10 @@ from .features import (
     FIXED_SETUP_METHOD,
     GEOMETRY_VERSIONS,
     LEGACY_FIXED_SETUP_METHOD,
-    ML_GEOMETRY_FILL_VERSION,
+    ML_GEOMETRY_FILL_VERSIONS,
     NO_ANALYTICAL_PRESSURE_VERSIONS,
     RELATIVE_PRESSURE_VERSIONS,
+    ROBUST_FILL_BASE_VERSIONS,
     SEMI_PI_GEOMETRY_FILL_VERSION,
     feature_indices,
     feature_list,
@@ -118,11 +119,15 @@ def score_grid(model, context, pressure, duration, *, include_reference=False):
     without_pressure = version in NO_ANALYTICAL_PRESSURE_VERSIONS
     needs_sps_reference = residual or with_relative
     axes = context.axis_values() if version in AXIS_VERSIONS else ()
-    fills = context.fill_values() if base_version in FILL_BASE_VERSIONS else ()
+    fills = (
+        context.fill_values(legacy=base_version not in ROBUST_FILL_BASE_VERSIONS)
+        if base_version in FILL_BASE_VERSIONS
+        else ()
+    )
     geometry = context.geometry_values() if version in GEOMETRY_VERSIONS else ()
     ml_columns = (
         feature_indices(SEMI_PI_GEOMETRY_FILL_VERSION, version)
-        if version == ML_GEOMETRY_FILL_VERSION
+        if version in ML_GEOMETRY_FILL_VERSIONS
         else None
     )
     rows = []

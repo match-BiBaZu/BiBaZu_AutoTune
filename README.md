@@ -81,16 +81,19 @@ den aufgezeichneten Offset und acht Füllgrade der STL in der Ausgangspose.
 
 | Merkmalsatz | Merkmale | Eingaben |
 |---|---:|---|
-| Reines ML (`ml-fill-2x2x2-axis-v1`) | 20 | SPS-Druck, Impulsdauer, Offset, Bandgeschwindigkeit, Verzögerung, Zielwinkel, drei Kippachsen-Indikatoren, Länge, Breite, Höhe, acht STL-Füllgrade |
-| Semi-PI (`semi-pi-fill-2x2x2-axis-v1`) | 26 | Reines ML, zusätzlich Masse, Trägheitsmoment um die Kippachse, Schwerpunkt-Höhenzunahme, wirksamer Hebelarm, wirksame Strahlfläche und Kippkantenlänge |
-| PI (`physics-fill-2x2x2-axis-v3`) | 29 | Semi-PI, zusätzlich analytischer Überdruck, Differenz und Verhältnis des SPS-Drucks zur SPS-Referenz |
-| Residual PI (`residual-fill-2x2x2-axis-v3`) | 30 | PI, zusätzlich SPS-Referenzdruck für den analytischen Prior |
+| Reines ML (`ml-fill-2x2x2-axis-v2`) | 20 | SPS-Druck, Impulsdauer, Offset, Bandgeschwindigkeit, Verzögerung, Zielwinkel, drei Kippachsen-Indikatoren, Länge, Breite, Höhe, acht STL-Füllgrade |
+| Semi-PI (`semi-pi-fill-2x2x2-axis-v2`) | 26 | Reines ML, zusätzlich Masse, Trägheitsmoment um die Kippachse, Schwerpunkt-Höhenzunahme, wirksamer Hebelarm, wirksame Strahlfläche und Kippkantenlänge |
+| PI (`physics-fill-2x2x2-axis-v4`) | 29 | Semi-PI, zusätzlich analytischer Überdruck, Differenz und Verhältnis des SPS-Drucks zur SPS-Referenz |
+| Residual PI (`residual-fill-2x2x2-axis-v4`) | 30 | PI, zusätzlich SPS-Referenzdruck für den analytischen Prior |
 
 Reines ML und Semi-PI erhalten ihre Vorhersagen ohne analytische Druckmerkmale.
 Der zusätzliche SPS-Referenzdruck bei Residual Learning ist Teil des jeweiligen
 physikalischen Priors. Modelle der weiterhin unterstützten Modelltypen können
 auch mit früheren Merkmalsversionen verwendet werden.
-Die zusätzlichen Geometriemerkmale erfordern ein neues Training.
+Die aktuellen Füllgradversionen berechnen gemeinsame Dreieckskanten einheitlich und
+entfernen den STL-Ursprungsversatz vor der Voxelisierung. Frühere Merkmalsversionen
+verwenden weiterhin die ursprüngliche Berechnung. Für die korrigierten
+Füllgrade ist ein neues Training erforderlich.
 `H` zeigt von der aktiven Bandfläche weg, `L` folgt der Kippkante im vorgesehenen
 Drehsinn und `Q = H × L`. In Namen wie `fill_h1_q0_l1` steht 0 für die untere
 Koordinatenhälfte und 1 für die obere. Die Füllgrade gelten für das gesamte
