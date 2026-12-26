@@ -21,6 +21,8 @@ from .artifacts import (
     FOUR_LAYER_MLP_MODEL_KIND,
     MODEL_APPROACH_LABELS,
     ORDINAL_MLP_MODEL_KIND,
+    RESIDUAL_GP_MODEL_KIND,
+    RESIDUAL_MLP_MODEL_KIND,
     model_approach,
     read_metadata,
 )
@@ -109,6 +111,12 @@ def read_catalog(directory):
         name = str(metadata.get("name") or path.name)
         if kind:
             name = name.removesuffix(f" · {kind}") or name
+        historical_label = {
+            RESIDUAL_GP_MODEL_KIND: "Residual-Gaußprozess (OvR)",
+            RESIDUAL_MLP_MODEL_KIND: "Residual-MLP (2 Schichten)",
+        }.get(str(metadata.get("model_kind")))
+        if historical_label:
+            name = name.removesuffix(f" · {historical_label}") or name
         trials = metadata.get("trials")
         groups = metadata.get("part_groups")
         offset_setups = metadata.get(OFFSET_TRAINING_SETUPS)

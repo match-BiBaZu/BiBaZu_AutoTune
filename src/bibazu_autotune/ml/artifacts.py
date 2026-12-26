@@ -30,8 +30,13 @@ ORDINAL_MLP_MODEL_KIND = "ordinal_mlp_classifier"
 RESIDUAL_GP_MODEL_KIND = "residual_gp_ovr_classifier"
 RESIDUAL_MLP_MODEL_KIND = "residual_mlp_classifier"
 RESIDUAL_RF_MODEL_KIND = "residual_rf_classifier"
+RESIDUAL_GPR_MODEL_KIND = "residual_gp_regressor_classifier"
+RESIDUAL_MLPR_MODEL_KIND = "residual_mlp_regressor_classifier"
+PROBABILITY_RESIDUAL_MODEL_KINDS = frozenset(
+    (RESIDUAL_GPR_MODEL_KIND, RESIDUAL_MLPR_MODEL_KIND, RESIDUAL_RF_MODEL_KIND)
+)
 RESIDUAL_MODEL_KINDS = frozenset(
-    (RESIDUAL_GP_MODEL_KIND, RESIDUAL_MLP_MODEL_KIND, RESIDUAL_RF_MODEL_KIND)
+    (RESIDUAL_GP_MODEL_KIND, RESIDUAL_MLP_MODEL_KIND, *PROBABILITY_RESIDUAL_MODEL_KINDS)
 )
 PHYSICS_INFORMED_FEATURES = "physics_informed_features"
 PHYSICS_INFORMED_FEATURES_LABEL = "Physics-Informed Features"
@@ -48,9 +53,11 @@ FLIP_MODEL_LABELS = {
     DEEP_MLP_MODEL_KIND: "Neuronales Netzwerk (MLP, 2 Schichten)",
     FOUR_LAYER_MLP_MODEL_KIND: "Neuronales Netzwerk (MLP, 4 Schichten)",
     ORDINAL_MLP_MODEL_KIND: "Neuronales Netzwerk (Ordinales MLP)",
-    RESIDUAL_GP_MODEL_KIND: "Residual-Gaußprozess (OvR)",
-    RESIDUAL_MLP_MODEL_KIND: "Residual-MLP (2 Schichten)",
+    RESIDUAL_GPR_MODEL_KIND: "Residual-Gaußprozess (Regression)",
+    RESIDUAL_MLPR_MODEL_KIND: "Residual-MLP (Regression)",
     RESIDUAL_RF_MODEL_KIND: "Residual Random Forest",
+    RESIDUAL_GP_MODEL_KIND: "Residual-Gaußprozess (Probit OvR)",
+    RESIDUAL_MLP_MODEL_KIND: "Residual-MLP (Logit)",
 }
 MODEL_APPROACH_BY_KIND = {
     GP_MODEL_KIND: PHYSICS_INFORMED_FEATURES,
@@ -62,6 +69,8 @@ MODEL_APPROACH_BY_KIND = {
     RESIDUAL_GP_MODEL_KIND: RESIDUAL_LEARNING,
     RESIDUAL_MLP_MODEL_KIND: RESIDUAL_LEARNING,
     RESIDUAL_RF_MODEL_KIND: RESIDUAL_LEARNING,
+    RESIDUAL_GPR_MODEL_KIND: RESIDUAL_LEARNING,
+    RESIDUAL_MLPR_MODEL_KIND: RESIDUAL_LEARNING,
 }
 MODEL_APPROACH_LABELS = {
     PHYSICS_INFORMED_FEATURES: PHYSICS_INFORMED_FEATURES_LABEL,
@@ -104,6 +113,15 @@ TRUSTED_TYPES_BY_KIND = {
     RESIDUAL_RF_MODEL_KIND: (
         "sklearn.tree._tree.Tree",
         "bibazu_autotune.ml.residual_learning.random_forest.ResidualRandomForestClassifier",
+    ),
+    RESIDUAL_GPR_MODEL_KIND: (
+        "bibazu_autotune.ml.residual_learning.probability_regression."
+        "ResidualGaussianProcessRegressorClassifier",
+        *GP_KERNEL_TYPES,
+    ),
+    RESIDUAL_MLPR_MODEL_KIND: (
+        "bibazu_autotune.ml.residual_learning.probability_regression."
+        "ResidualMLPRegressorClassifier",
     ),
 }
 
@@ -162,6 +180,42 @@ def _model_features(model_kind, feature_version):
     return columns
 
 
+def _probability_regression_metadata(estimator):
+    """Record the constructor settings and the actual sklearn regressor configuration."""
+    from sklearn.pipeline import Pipeline
+
+    prior = estimator.fitted_prior_parameters()
+    parameters = estimator.get_params(deep=False)
+    if (
+        prior != estimator.prior_parameters()
+        or getattr(estimator, "fitted_parameters_", parameters) != parameters
+    ):
+        raise ValueError("Residual-Hyperparameter wurden geändert. Bitte erneut trainieren.")
+    regressor = getattr(estimator, estimator._regressor_attribute)
+    scaler_parameters = None
+    if isinstance(regressor, Pipeline):
+        scaler_parameters = regressor[0].get_params(deep=False)
+        regressor = regressor[-1]
+    regression = regressor.get_params(deep=False)
+    if "kernel" in regression:
+        regression["kernel"] = repr(regression["kernel"])
+    details = {
+        "physical_prior": {key: value for key, value in prior.items() if key != "weight"},
+        "prior_weight": prior["weight"],
+        "hyperparameters": parameters,
+        "regressor_hyperparameters": regression,
+    }
+    if hasattr(regressor, "kernel_"):
+        details["fitted_kernel"] = {
+            "constant_value": float(regressor.kernel_.k1.constant_value),
+            "length_scale": float(regressor.kernel_.k2.length_scale),
+        }
+    if scaler_parameters is not None:
+        details["scaler_hyperparameters"] = scaler_parameters
+    # Normalize tuples to the JSON representation used by the metadata reader.
+    return json.loads(json.dumps(details, allow_nan=False))
+
+
 def save_model(
     estimator,
     metadata,
@@ -208,6 +262,10 @@ def save_model(
     }
     if model_kind == RESIDUAL_MLP_MODEL_KIND:
         metadata["prior_weight"] = float(estimator.prior_weight)
+    if model_kind in PROBABILITY_RESIDUAL_MODEL_KINDS:
+        if not _matches_model_kind(estimator, model_kind):
+            raise ValueError("Der Klassifikator passt nicht zum Residualmodell.")
+        metadata.update(_probability_regression_metadata(estimator))
     with TemporaryDirectory(prefix=".training-", dir=directory) as staging:
         bundle = Path(staging) / "bundle"
         bundle.mkdir()
@@ -305,10 +363,46 @@ def load_model(directory):
             or weight != estimator.prior_weight
         ):
             raise ValueError("Ungültiges Physikgewicht in der Modelldatei.")
+    if model_kind in PROBABILITY_RESIDUAL_MODEL_KINDS:
+        # Older RF artifacts predate configuration metadata and use historical defaults.
+        if (
+            model_kind != RESIDUAL_RF_MODEL_KIND
+            or hasattr(estimator, "fitted_prior_")
+            or "physical_prior" in metadata
+        ):
+            expected = _probability_regression_metadata(estimator)
+            if any(metadata.get(key) != value for key, value in expected.items()):
+                raise ValueError("Residual-Hyperparameter und Modell passen nicht zusammen.")
     return FlipModel(estimator, metadata, bounds)
 
 
 def _matches_model_kind(estimator, model_kind):
+    if model_kind in (RESIDUAL_GPR_MODEL_KIND, RESIDUAL_MLPR_MODEL_KIND):
+        from sklearn.gaussian_process import GaussianProcessRegressor
+        from sklearn.neural_network import MLPRegressor
+        from sklearn.pipeline import Pipeline
+        from sklearn.preprocessing import StandardScaler
+
+        from .residual_learning.probability_regression import (
+            ResidualGaussianProcessRegressorClassifier,
+            ResidualMLPRegressorClassifier,
+        )
+
+        expected, regressor_type = {
+            RESIDUAL_GPR_MODEL_KIND: (
+                ResidualGaussianProcessRegressorClassifier,
+                GaussianProcessRegressor,
+            ),
+            RESIDUAL_MLPR_MODEL_KIND: (ResidualMLPRegressorClassifier, MLPRegressor),
+        }[model_kind]
+        pipeline = getattr(estimator, "regressor_", None)
+        return (
+            type(estimator) is expected
+            and type(pipeline) is Pipeline
+            and len(pipeline.steps) == 2
+            and type(pipeline[0]) is StandardScaler
+            and type(pipeline[1]) is regressor_type
+        )
     if model_kind == RESIDUAL_RF_MODEL_KIND:
         from .residual_learning.random_forest import ResidualRandomForestClassifier
 

@@ -1,71 +1,82 @@
 """Random forest regression of the correction to the analytical class probabilities."""
 
-import numpy as np
-from sklearn.base import BaseEstimator, ClassifierMixin
 from sklearn.ensemble import RandomForestRegressor
-from sklearn.utils.validation import check_is_fitted, validate_data
 
-from ..artifacts import FLIP_CLASSES
-from ..features import LEGACY_RESIDUAL_FEATURE_WIDTHS, RESIDUAL_FEATURE_WIDTHS
-from ..forest_features import relative_pressure_features
-from .prior import physical_probabilities, residual_inputs
-
-
-def project_probability_simplex(values):
-    """Find the closest nonnegative probability vector with unit sum for each row."""
-    sorted_values = np.sort(values, axis=1)[:, ::-1]
-    thresholds = (np.cumsum(sorted_values, axis=1) - 1) / np.arange(1, values.shape[1] + 1)
-    active = (sorted_values > thresholds).sum(axis=1) - 1
-    correction = thresholds[np.arange(len(values)), active]
-    return np.maximum(values - correction[:, None], 0)
+from .probability_regression import (
+    DEFAULT_PRIOR_A,
+    DEFAULT_PRIOR_B,
+    DEFAULT_PRIOR_C,
+    DEFAULT_PRIOR_EPSILON,
+    DEFAULT_PRIOR_WEIGHT,
+    ProbabilityResidualClassifier,
+)
+from .probability_regression import project_probability_simplex as project_probability_simplex
 
 
-def _forest_inputs(X):
-    inputs = residual_inputs(X)
-    if X.shape[1] in LEGACY_RESIDUAL_FEATURE_WIDTHS:
-        return np.column_stack((inputs, relative_pressure_features(X)))
-    return inputs
-
-
-class ResidualRandomForestClassifier(ClassifierMixin, BaseEstimator):
+class ResidualRandomForestClassifier(ProbabilityResidualClassifier):
     """Fit probability residuals of the analytical prior with a multi-output forest."""
 
-    def __init__(self, *, n_estimators=300, min_samples_leaf=5, max_features=0.5, random_state=0):
+    _regressor_attribute = "forest_"
+
+    # Historical artifacts have no prior or explicit sklearn-default attributes.
+    # These literal fallbacks are independent of future training defaults.
+    prior_a = 2.0
+    prior_b = 1000.0
+    prior_c = 1.0
+    prior_epsilon = 0.02
+    prior_weight = 1.0
+    max_depth = None
+    criterion = "squared_error"
+    bootstrap = True
+    n_jobs = 1
+
+    def __init__(
+        self,
+        *,
+        n_estimators=300,
+        min_samples_leaf=5,
+        max_features=0.5,
+        max_depth=None,
+        random_state=0,
+        criterion="squared_error",
+        bootstrap=True,
+        n_jobs=1,
+        prior_a=DEFAULT_PRIOR_A,
+        prior_b=DEFAULT_PRIOR_B,
+        prior_c=DEFAULT_PRIOR_C,
+        prior_epsilon=DEFAULT_PRIOR_EPSILON,
+        prior_weight=DEFAULT_PRIOR_WEIGHT,
+    ):
+        super().__init__(
+            prior_a=prior_a,
+            prior_b=prior_b,
+            prior_c=prior_c,
+            prior_epsilon=prior_epsilon,
+            prior_weight=prior_weight,
+        )
         self.n_estimators = n_estimators
         self.min_samples_leaf = min_samples_leaf
         self.max_features = max_features
+        self.max_depth = max_depth
         self.random_state = random_state
+        self.criterion = criterion
+        self.bootstrap = bootstrap
+        self.n_jobs = n_jobs
 
-    def fit(self, X, y):
-        X, y = validate_data(self, X, y, dtype=np.float64)
-        if X.shape[1] not in RESIDUAL_FEATURE_WIDTHS:
-            raise ValueError(
-                "Der Residual Random Forest benötigt einen SPS-Referenzdruck je Versuch."
-            )
-        observed = set(y)
-        if not observed.issubset(FLIP_CLASSES) or "flipped" not in observed or len(observed) < 2:
-            raise ValueError("Das Flipmodell benötigt Flips und mindestens eine Gegenklasse.")
-        classes = np.array([label for label in FLIP_CLASSES if label in observed])
-        prior = physical_probabilities(X[:, 0], X[:, -1], classes)
-        residuals = (y[:, None] == classes[None, :]).astype(float) - prior
-        forest = RandomForestRegressor(
+    def _make_regressor(self):
+        return RandomForestRegressor(
             n_estimators=self.n_estimators,
             min_samples_leaf=self.min_samples_leaf,
             max_features=self.max_features,
+            max_depth=self.max_depth,
             random_state=self.random_state,
-            n_jobs=1,
+            criterion=self.criterion,
+            bootstrap=self.bootstrap,
+            n_jobs=self.n_jobs,
         )
-        forest.fit(_forest_inputs(X), residuals)
-        self.classes_ = classes
-        self.forest_ = forest
-        return self
 
-    def predict_proba(self, X):
-        check_is_fitted(self, "forest_")
-        X = validate_data(self, X, reset=False, dtype=np.float64)
-        prior = physical_probabilities(X[:, 0], X[:, -1], self.classes_)
-        correction = self.forest_.predict(_forest_inputs(X))
-        return project_probability_simplex(prior + correction)
-
-    def predict(self, X):
-        return self.classes_[self.predict_proba(X).argmax(axis=1)]
+    def fitted_prior_parameters(self):
+        # Loaded forests trained before the configurable prior used these exact values.
+        return getattr(
+            self, "fitted_prior_", {"a": 2.0, "b": 1000.0, "c": 1.0, "epsilon": 0.02, "weight": 1.0}
+        )

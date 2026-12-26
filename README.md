@@ -63,12 +63,15 @@ den beim Training verwendeten Ansatz **Reines ML**, **Semi-PI Features** oder
 Das Vier-Schichten-MLP und das ordinale MLP sind aus der aktiven Modellauswahl
 ausgeschieden. Ihre bisherigen Modellartefakte und Prüfberichte dienen der
 Versuchsdokumentation.
-Der **Residual-Gaußprozess (OvR)** unter **Residual Learning** verwendet den
-SPS-Referenzdruck der ersten Kippkante als Ausgangspunkt und lernt aus den
-Versuchen die Wahrscheinlichkeiten der vollständigen Zieldrehung. Sein Raster
-zeigt den Referenzdruck je Impulsdauer im Tooltip.
-Der **Residual Random Forest** lernt mit 300 Regressionsbäumen Korrekturen der drei
-physikalischen Klassenwahrscheinlichkeiten. Der Random Forest unter **Physics-Informed Features**
+Unter **Residual Learning** stehen der **Residual-Gaußprozess (Regression)**,
+das **Residual-MLP (Regression)** und der **Residual Random Forest** zur Verfügung.
+Alle drei lernen die Differenz zwischen der One-Hot-Klasse eines Einzelversuchs
+und dem physikalischen Prior im Wahrscheinlichkeitsraum. Die vorhergesagte
+Korrektur wird zum Prior addiert und euklidisch auf den Wahrscheinlichkeitssimplex
+projiziert. Der SPS-Referenzdruck der ersten Kippkante liefert den physikalischen
+Ausgangspunkt und erscheint je Impulsdauer im Raster-Tooltip.
+Der **Residual-Gaußprozess (Probit OvR)** und das **Residual-MLP (Logit)** bleiben
+als weitere Residual-Ansätze verfügbar. Der Random Forest unter **Physics-Informed Features**
 nutzt ebenfalls 300 Bäume.
 Bereits gespeicherte ordinale Gaußprozesse können weiter ausgewählt werden.
 Das geladene Modell bestimmt den Merkmalsatz. `physics-axis-v3` verwendet 21 Eingaben,
@@ -90,6 +93,17 @@ Reines ML und Semi-PI erhalten ihre Vorhersagen ohne analytische Druckmerkmale.
 Der zusätzliche SPS-Referenzdruck bei Residual Learning ist Teil des jeweiligen
 physikalischen Priors. Modelle der weiterhin unterstützten Modelltypen können
 auch mit früheren Merkmalsversionen verwendet werden.
+
+Die drei Residual-Regressionsmodelle verwenden in der aktuellen Version 30
+Eingaben, davon 28 für den Regressor. Die gemeinsame Implementierung liegt in
+`src/bibazu_autotune/ml/residual_learning/probability_regression.py`. Dort lassen
+sich die Prior-Standardwerte `a=2`, `b=1000 mbar`, `c=1`, `epsilon=0.02`
+und `prior_weight=1` sowie die GPR- und MLPRegressor-Hyperparameter einstellen.
+Die RF-Hyperparameter liegen weiterhin in `random_forest.py`. Der Faktor
+`c` greift nur bei der Prior-Berechnung. Gespeicherte Residual-Regressionsmodelle
+enthalten ihre trainierten Prior- und Regressor-Einstellungen in der skops-Datei
+und den Modellmetadaten. Die bisherigen RF-Artefakte verwenden ihre historischen
+Standardwerte und behalten ihre Modellkennung.
 Die aktuellen Füllgradversionen berechnen gemeinsame Dreieckskanten einheitlich und
 entfernen den STL-Ursprungsversatz vor der Voxelisierung. Frühere Merkmalsversionen
 verwenden weiterhin die ursprüngliche Berechnung. Für die korrigierten
